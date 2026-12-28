@@ -1,0 +1,15 @@
+# Exported data (Supabase CSVs, backups) must never be committed
+*.csv
+*.tsv
+*.sql.gz
+*.dump
+backups/
+exportaciones/
+
+# Apps Script CLI (clasp) local config
+.clasp.json
+.clasprc.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
