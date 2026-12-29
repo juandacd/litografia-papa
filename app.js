@@ -78,36 +78,95 @@ function calcularPrecio(costoBase, pctInd, pctMar, aplicaRete, pctRete) {
 }
 
 // =============================================
-// NAVEGACIÓN Y ESTADO
+// CAMPOS DE DINERO Y ERRORES JUNTO AL CAMPO
+// =============================================
+const formatMiles = numero => Number(numero).toLocaleString('es-CO', { maximumFractionDigits: 0, useGrouping: 'always' });
+
+/** "1.500.000" -> 1500000. Lo que vaya después de una coma (centavos) se ignora. */
+function leerMiles(texto) {
+  return Number(String(texto).split(',')[0].replace(/\D/g, '').slice(0, 12)) || 0;
+}
+
+/** Los campos con data-miles se formatean mientras se escribe, sin mover el cursor. */
+document.addEventListener('input', e => {
+  const campo = e.target;
+  if (!('miles' in campo.dataset)) return;
+  let porContar = campo.value.slice(campo.selectionStart).replace(/\D/g, '').length;
+  const numero = leerMiles(campo.value);
+  campo.value = numero ? formatMiles(numero) : '';
+  let posicion = campo.value.length;
+  while (porContar > 0 && posicion > 0) {
+    posicion--;
+    if (/\d/.test(campo.value[posicion])) porContar--;
+  }
+  campo.setSelectionRange(posicion, posicion);
+}, true);
+
+function htmlPlata(id, valor, etiqueta, atributos = '') {
+  return `<div class="plata"><input class="campo" id="${id}" data-miles inputmode="numeric" autocomplete="off"
+    placeholder="0" value="${valor ? formatMiles(valor) : ''}" aria-label="${escapeHtml(etiqueta)}" ${atributos} /></div>`;
+}
+
+/** Muestra el error debajo del campo y lleva al usuario hasta él. */
+function marcarError(campo, texto) {
+  quitarError(campo);
+  campo.classList.add('mal');
+  (campo.closest('.plata') || campo).insertAdjacentHTML('afterend', `<p class="error" role="alert">${escapeHtml(texto)}</p>`);
+  const seccion = campo.closest('details');
+  if (seccion) seccion.open = true;
+}
+
+function quitarError(campo) {
+  if (!campo.classList.contains('mal')) return;
+  campo.classList.remove('mal');
+  const mensaje = (campo.closest('.plata') || campo).nextElementSibling;
+  if (mensaje && mensaje.classList.contains('error')) mensaje.remove();
+}
+
+document.addEventListener('input', e => quitarError(e.target));
+
+// =============================================
+// PANTALLAS Y ESTADO
 // =============================================
 let ordenActualId = null; // orden abierta
 let ordenActual = null;   // sus datos (respuesta de obtenerOrden), o null si no están cargados
 let ordenesDashboard = [];
+const seccionesAbiertas = new Set(); // secciones desplegadas del detalle
 
 // Cambia con cada navegación: una respuesta que llega cuando el usuario ya
 // está en otra pantalla se descarta.
 let vista = 0;
 
-function activarPantalla(id) {
+function activarPantalla(nombre) {
   vista++;
   document.querySelectorAll('.pantalla').forEach(p => p.classList.remove('activa'));
-  document.getElementById(id).classList.add('activa');
+  document.getElementById(`pantalla-${nombre}`).classList.add('activa');
   window.scrollTo(0, 0);
 }
 
-function mostrarPantalla(id) {
-  activarPantalla(id);
-  if (id === 'pantalla-inicio') cargarOrdenes();
-  if (id === 'pantalla-nueva-orden') inicializarFormulario();
-  if (id === 'pantalla-dashboard') cargarDashboard();
-}
+/** Pinta la pantalla en la que está el usuario según el historial (navegacion.js). */
+function pintarRuta() {
+  const { pantalla, id } = actual;
+  // Solo se reutilizan los datos de la orden al volver a ella desde el formulario.
+  if (pantalla === 'inicio' || pantalla === 'dashboard') ordenActual = null;
+  if (!claveActual()) { pedirClave(); return; }
 
-function volverADetalle() {
-  if (ordenActual) {
-    activarPantalla('pantalla-detalle');
-    pintarDetalle();
+  if (pantalla === 'nueva') {
+    activarPantalla('nueva');
+    inicializarFormulario();
+  } else if (pantalla === 'detalle') {
+    if (ordenActual && ordenActualId === id) {
+      activarPantalla('detalle');
+      pintarDetalle();
+    } else {
+      cargarDetalle(id);
+    }
+  } else if (pantalla === 'dashboard') {
+    activarPantalla('dashboard');
+    cargarDashboard();
   } else {
-    cargarDetalle(ordenActualId);
+    activarPantalla('inicio');
+    cargarOrdenes();
   }
 }
 
@@ -126,7 +185,7 @@ async function cargarEn(contenedor, pedir, pintar) {
     console.error(e);
     contenedor.innerHTML = `
       <p class="cargando">⚠️ No se pudo cargar.<br>${escapeHtml(e.message)}</p>
-      <button class="btn-principal">🔄 Reintentar</button>
+      <button class="btn">🔄 Reintentar</button>
     `;
     contenedor.querySelector('button').onclick = () => cargarEn(contenedor, pedir, pintar);
   }
@@ -152,6 +211,17 @@ window.addEventListener('beforeunload', e => { if (ocupado) e.preventDefault(); 
  */
 async function guardar(accion, datos, texto = 'Guardando…') {
   if (ocupado) return null;
+  if (hayIntentoDistinto(accion, datos)) {
+    const seguir = await preguntar({
+      titulo: 'Puede quedar repetido',
+      texto: 'El intento anterior falló y no sabemos si alcanzó a guardarse. Ahora los datos son distintos.',
+      si: 'Guardar de todas formas',
+      no: 'No guardar',
+      peligro: true
+    });
+    if (!seguir || ocupado) return null;
+  }
+
   let resultado = null;
   let error = null;
   marcarOcupado(true, texto);
@@ -165,34 +235,33 @@ async function guardar(accion, datos, texto = 'Guardando…') {
   if (error) {
     console.error(error);
     // Con la clave rechazada ya se está mostrando la pantalla de la clave.
-    if (error.codigo !== 'CANCELADO' && error.codigo !== 'CLAVE_INVALIDA') alert('❌ ' + error.message);
+    if (error.codigo !== 'CLAVE_INVALIDA') mostrarMensaje('No se pudo guardar', error.message);
     return null;
   }
   return resultado;
 }
 
 function avisarGuardado(resultado, mensaje) {
-  alert(resultado.yaEstaba
-    ? '✅ Ya había quedado guardado en el intento anterior. No se duplicó.'
+  avisar(resultado.yaEstaba
+    ? 'Ya había quedado guardado en el intento anterior. No se duplicó.'
     : mensaje);
 }
 
 // =============================================
 // PANTALLA: CLAVE DE ACCESO
 // =============================================
-let pantallaAntesDeClave = null;
-
+/** Se muestra encima de donde esté el usuario, sin borrar lo que tenía escrito. */
 function pedirClave(mensaje = '') {
-  const activa = document.querySelector('.pantalla.activa');
-  if (activa && activa.id !== 'pantalla-clave') pantallaAntesDeClave = activa.id;
   document.getElementById('clave').value = '';
   document.getElementById('clave-error').textContent = mensaje;
-  activarPantalla('pantalla-clave');
+  document.body.classList.add('pidiendo-clave');
+  document.getElementById('pantallas').inert = false;
+  activarPantalla('clave');
 }
 
 alRechazarClave = () => {
   borrarClave();
-  pedirClave('La clave guardada ya no es válida. Escríbela de nuevo.');
+  pedirClave('La clave guardada ya no es válida. Escríbala de nuevo.');
 };
 
 async function entrar(evento) {
@@ -201,7 +270,7 @@ async function entrar(evento) {
   const campo = document.getElementById('clave');
   const error = document.getElementById('clave-error');
   const clave = campo.value.trim();
-  if (!clave) { error.textContent = 'Escribe la clave de acceso.'; return; }
+  if (!clave) { error.textContent = 'Escriba la clave de acceso.'; return; }
 
   error.textContent = '';
   marcarOcupado(true, 'Verificando la clave…');
@@ -209,23 +278,28 @@ async function entrar(evento) {
     await probarClave(clave);
     guardarClave(clave);
   } catch (e) {
-    error.textContent = e.codigo === 'CLAVE_INVALIDA' ? 'Clave incorrecta. Inténtalo de nuevo.' : e.message;
+    error.textContent = e.codigo === 'CLAVE_INVALIDA' ? 'Clave incorrecta. Inténtelo de nuevo.' : e.message;
     return;
   } finally {
     marcarOcupado(false);
   }
 
   campo.value = '';
-  const destino = pantallaAntesDeClave;
-  pantallaAntesDeClave = null;
-  // Si estaba llenando un formulario, vuelve a él sin perder lo escrito.
-  if (destino === 'pantalla-nueva-orden' || (ordenActual && ['pantalla-gastos', 'pantalla-abonos'].includes(destino))) activarPantalla(destino);
-  else if (['pantalla-detalle', 'pantalla-abonos'].includes(destino) && ordenActualId) cargarDetalle(ordenActualId);
-  else mostrarPantalla(destino === 'pantalla-dashboard' ? destino : 'pantalla-inicio');
+  document.body.classList.remove('pidiendo-clave');
+  soloLaDeEncima();
+  // Si estaba escribiendo algo, vuelve a ello tal como estaba.
+  if (hojas.length || cotizacionTocada) activarPantalla(actual.pantalla);
+  else pintarRuta();
 }
 
-function cerrarSesion() {
-  if (!confirm('¿Cerrar sesión en este dispositivo?\n\nPara volver a entrar tendrás que escribir la clave de acceso.')) return;
+async function cerrarSesion() {
+  const salir = await preguntar({
+    titulo: '¿Cerrar sesión en este celular?',
+    texto: 'Para volver a entrar tendrá que escribir la clave de acceso.',
+    si: 'Cerrar sesión',
+    peligro: true
+  });
+  if (!salir) return;
   borrarClave();
   location.reload(); // borra también los datos que estaban en pantalla
 }
@@ -300,12 +374,16 @@ function resetearCampos(idPantalla) {
 // =============================================
 // PANTALLA: NUEVA COTIZACIÓN
 // =============================================
+let cotizacionTocada = false; // hay algo escrito sin guardar
+
 function inicializarFormulario() {
+  document.getElementById('pantalla-nueva').oninput = () => { cotizacionTocada = true; };
   document.getElementById('otros-lista').innerHTML = '';
   document.getElementById('campos-extra-pdf').innerHTML = '';
   pintarComponentes(document.getElementById('componentes-lista'), calcularTotal);
-  resetearCampos('pantalla-nueva-orden');
+  resetearCampos('pantalla-nueva');
   calcularTotal();
+  cotizacionTocada = false;
 }
 
 function agregarOtro() {
@@ -391,7 +469,7 @@ function revisarNumeros(ids) {
 
 async function guardarCotizacion() {
   const cliente = document.getElementById('cliente').value.trim();
-  if (!cliente) { alert('Por favor escribe el nombre del cliente'); return; }
+  if (!cliente) { mostrarMensaje('Falta un dato', 'Escriba el nombre del cliente.'); return; }
 
   const d = leerDatosPrecio();
   const problema = revisarConceptos(d.items) || revisarNumeros([
@@ -400,7 +478,7 @@ async function guardarCotizacion() {
     ['pct-margen', 'El margen', 0, 1000],
     ...(d.aplicaRete ? [['pct-rete', 'La retefuente', 0, 100]] : [])
   ]);
-  if (problema) { alert(problema); return; }
+  if (problema) { mostrarMensaje('Revise la cotización', problema); return; }
 
   const resultado = await guardar('crearCotizacion', {
     orden: {
@@ -418,10 +496,11 @@ async function guardarCotizacion() {
   }, 'Guardando cotización…');
   if (!resultado) return;
 
+  cotizacionTocada = false;
   const { orden } = resultado.data;
-  avisarGuardado(resultado, `✅ Cotización guardada!\nNúmero de orden: ${orden ? orden.numero_orden : ''}`);
-  if (orden) cargarDetalle(orden.id);
-  else mostrarPantalla('pantalla-inicio');
+  if (orden) navegar('detalle', orden.id, { reemplazar: true });
+  else irAInicio();
+  avisarGuardado(resultado, 'Cotización guardada. Ya la puede enviar.');
 }
 
 // =============================================
@@ -431,20 +510,20 @@ function cargarOrdenes() {
   const contenedor = document.getElementById('lista-ordenes');
   cargarEn(contenedor, () => leerApi('listarOrdenes'), ordenes => {
     if (ordenes.length === 0) {
-      contenedor.innerHTML = '<p class="cargando">No hay órdenes aún. ¡Crea la primera!</p>';
+      contenedor.innerHTML = '<p class="cargando">No hay órdenes aún. ¡Cree la primera!</p>';
       return;
     }
     contenedor.innerHTML = '';
     ordenes.forEach(orden => {
-      const tarjeta = document.createElement('div');
-      tarjeta.className = 'tarjeta-orden';
-      tarjeta.onclick = () => cargarDetalle(orden.id);
+      const tarjeta = document.createElement('button');
+      tarjeta.className = 'tarjeta';
+      tarjeta.onclick = () => navegar('detalle', orden.id);
       tarjeta.innerHTML = `
-        <div class="orden-numero">${escapeHtml(orden.numero_orden)}</div>
-        <div class="orden-cliente">${escapeHtml(orden.cliente)}</div>
-        <div class="orden-descripcion">${escapeHtml(orden.descripcion)}</div>
-        <div class="orden-footer">
-          <span>${orden.fecha_entrega ? '📅 ' + escapeHtml(formatFecha(orden.fecha_entrega)) : ''}</span>
+        <div class="chico suave">${escapeHtml(orden.numero_orden)}</div>
+        <div class="cliente">${escapeHtml(orden.cliente)}</div>
+        <div>${escapeHtml(orden.descripcion)}</div>
+        <div class="pie-tarjeta">
+          <span class="chico">${orden.fecha_entrega ? '📅 ' + escapeHtml(formatFecha(orden.fecha_entrega)) : ''}</span>
           <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(orden.estado)}</span>
         </div>
       `;
@@ -458,9 +537,10 @@ function cargarOrdenes() {
 // =============================================
 /** Olvida la orden anterior y carga esta desde el servidor. */
 function cargarDetalle(ordenId) {
+  if (ordenId !== ordenActualId) seccionesAbiertas.clear();
   ordenActualId = ordenId;
   ordenActual = null;
-  activarPantalla('pantalla-detalle');
+  activarPantalla('detalle');
   document.getElementById('detalle-titulo').textContent = 'Orden';
   cargarEn(
     document.getElementById('detalle-contenido'),
@@ -469,99 +549,312 @@ function cargarDetalle(ordenId) {
   );
 }
 
-function filaResumen(etiqueta, valor) {
-  return `<div class="fila-resumen"><span>${escapeHtml(etiqueta)}</span><span>${escapeHtml(valor)}</span></div>`;
+function htmlLinea(etiqueta, valor, clase = '') {
+  return `<div class="linea ${clase}"><span>${escapeHtml(etiqueta)}</span><span>${escapeHtml(valor)}</span></div>`;
+}
+
+/** El contenido llega ya escapado; el título y el resumen se escapan aquí. */
+function htmlSeccion(clave, titulo, resumen, contenido, abierta) {
+  return `
+    <details class="seccion" data-seccion="${clave}" ${abierta ? 'open' : ''}>
+      <summary><span>${escapeHtml(titulo)}<small data-resumen="${clave}">${escapeHtml(resumen)}</small></span></summary>
+      <div class="cuerpo">${contenido}</div>
+    </details>`;
+}
+
+/** Recuerda qué secciones están abiertas para cuando se vuelva a pintar. */
+function recordarSecciones(contenedor, abiertas) {
+  contenedor.querySelectorAll('details').forEach(d => {
+    d.addEventListener('toggle', () => {
+      if (d.open) abiertas.add(d.dataset.seccion);
+      else abiertas.delete(d.dataset.seccion);
+    });
+  });
 }
 
 function pintarDetalle() {
-  const { orden, items, desglose, totales } = ordenActual;
-  const falta = (orden.precio_sugerido || 0) - totales.abonado;
+  const { orden, items, abonos, desglose, totales } = ordenActual;
+  const precio = orden.precio_sugerido || 0;
+  const cerrada = orden.estado === 'cerrada';
+  const aprobada = orden.estado_aprobacion === 'aprobada';
+  // Una orden cerrada sin abonos se cuenta como cobrada (cobrado_real).
+  const falta = precio - (cerrada ? Math.max(totales.abonado, orden.cobrado_real || 0) : totales.abonado);
   // Órdenes viejas: el precio guardado puede diferir en pesos del desglose redondeado.
-  const ajuste = (orden.precio_sugerido || 0) - desglose.total;
+  const ajuste = precio - desglose.total;
+  const seccion = (clave, titulo, resumen, contenido) =>
+    htmlSeccion(clave, titulo, resumen, contenido, seccionesAbiertas.has(clave));
 
-  document.getElementById('detalle-titulo').textContent = orden.numero_orden;
-  document.getElementById('detalle-contenido').innerHTML = `
-    <button class="btn-principal" style="background:#e53e3e;font-size:14px;padding:10px" onclick="borrarOrden()">
-      🗑️ Borrar esta cotización
-    </button>
-    <div class="analisis-card azul">
-      <div>Cliente</div>
-      <div class="valor" style="font-size:20px">${escapeHtml(orden.cliente)}</div>
-    </div>
-    ${orden.descripcion ? `<p>${escapeHtml(orden.descripcion)}</p>` : ''}
-    ${orden.fecha_entrega ? `<p>📅 Entrega: ${escapeHtml(formatFecha(orden.fecha_entrega))}</p>` : ''}
-
-    <h3>💰 Cotización</h3>
-    <div class="resumen-cotizacion">
-      ${items.map(i => filaResumen(i.componente, formatPesos(i.valor))).join('')}
-      ${filaResumen('Costo base', formatPesos(desglose.costo_base))}
-      ${filaResumen(`+ Indirectos (${orden.porcentaje_indirectos}%)`, formatPesos(desglose.indirectos))}
-      ${filaResumen(`+ Margen (${orden.porcentaje_margen}%)`, formatPesos(desglose.margen))}
-      ${orden.aplica_retefuente ? filaResumen(`+ Retefuente (${orden.porcentaje_retefuente}%)`, formatPesos(desglose.retefuente)) : ''}
-      ${ajuste !== 0 ? filaResumen('Ajuste', formatPesos(ajuste)) : ''}
-      <div class="fila-resumen total"><span>PRECIO A COBRAR</span><span>${formatPesos(orden.precio_sugerido)}</span></div>
-    </div>
-    <div class="resumen-cotizacion" style="margin-top:8px">
-      ${filaResumen('💰 A cobrar', formatPesos(orden.precio_sugerido))}
-      ${filaResumen('✅ Abonado', formatPesos(totales.abonado))}
-      <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
-        <span>${falta > 0 ? '⏳ Falta' : '✅ Pagado'}</span><span>${formatPesos(Math.abs(falta))}</span>
+  document.getElementById('detalle-titulo').textContent = orden.cliente;
+  const contenedor = document.getElementById('detalle-contenido');
+  contenedor.innerHTML = `
+    <div>
+      <p class="chico suave">${escapeHtml(orden.numero_orden)}</p>
+      ${orden.descripcion ? `<p style="font-size:20px">${escapeHtml(orden.descripcion)}</p>` : ''}
+      ${orden.fecha_entrega ? `<p>📅 Entrega: ${escapeHtml(formatFecha(orden.fecha_entrega))}</p>` : ''}
+      <div class="chips" style="margin-top:8px">
+        <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(orden.estado)}</span>
+        <span class="badge ${aprobada ? 'cerrada' : 'cotizacion'}">${aprobada ? '✅ Aprobada' : '⏳ Pendiente'}</span>
       </div>
     </div>
 
-    <button class="btn-principal" style="background:#c05621" onclick="generarPDF()">
-      📄 Generar PDF Cotización
-    </button>
+    <div class="tarjeta">
+      <p class="suave">${falta <= 0 ? '✅ Pagada completa' : totales.abonado > 0 || cerrada ? 'Falta por cobrar' : 'Precio a cobrar'}</p>
+      <p class="cifra">${formatPesos(falta > 0 ? falta : precio)}</p>
+      ${totales.abonado > 0 ? `
+        <div class="barra"><i style="width:${precio > 0 ? Math.min(100, totales.abonado / precio * 100) : 100}%"></i></div>
+        <p class="chico">Ha abonado ${formatPesos(totales.abonado)} de ${formatPesos(precio)}</p>` : ''}
+      ${falta > 0 ? '<button class="btn" style="margin-top:14px" onclick="abrirAbono()">💵 Registrar abono</button>' : ''}
+    </div>
 
-    <button class="btn-whatsapp" onclick="compartirWhatsApp()">
-      📱 Enviar por WhatsApp
-    </button>
+    ${cerrada ? htmlAnalisis() : ''}
 
-    <button class="btn-principal naranja" onclick="abrirGastos()">
-      💸 Registrar Compra de Materiales
-    </button>
+    <div class="dos-botones">
+      <button class="btn whatsapp" onclick="compartirWhatsApp()">📱 WhatsApp</button>
+      <button class="btn claro" onclick="generarPDF()">📄 Ver PDF</button>
+    </div>
 
-    <button class="btn-principal" style="background:#6b46c1" onclick="abrirAbonos()">
-      💵 Registrar Abono
-    </button>
+    ${seccion('compras', 'Compras de materiales',
+      totales.gastado > 0 ? `Ha comprado ${formatPesos(totales.gastado)}` : 'Todavía no hay compras', htmlEstadoCompras())}
 
-    ${orden.estado !== 'cerrada' ? `
-    <button class="btn-principal verde" onclick="cerrarOrden()">
-      🏁 Cerrar Orden
-    </button>` : `
-    <button class="btn-principal verde" onclick="abrirAnalisis()">
-      📊 Ver Análisis de Ganancia
-    </button>`}
-    ${htmlEstadoCompras()}
+    ${seccion('precio', 'Cómo se calculó el precio', `${formatPesos(precio)} en total`, `<div>
+      ${items.map(i => htmlLinea(i.componente, formatPesos(i.valor))).join('')}
+      ${htmlLinea('Costo base', formatPesos(desglose.costo_base))}
+      ${htmlLinea(`+ Indirectos (${orden.porcentaje_indirectos}%)`, formatPesos(desglose.indirectos))}
+      ${htmlLinea(`+ Margen (${orden.porcentaje_margen}%)`, formatPesos(desglose.margen))}
+      ${orden.aplica_retefuente ? htmlLinea(`+ Retefuente (${orden.porcentaje_retefuente}%)`, formatPesos(desglose.retefuente)) : ''}
+      ${ajuste !== 0 ? htmlLinea('Ajuste', formatPesos(ajuste)) : ''}
+      ${htmlLinea('Precio a cobrar', formatPesos(precio), 'total')}
+    </div>`)}
+
+    ${abonos.length ? seccion('abonos', 'Abonos recibidos', `${abonos.length} por ${formatPesos(totales.abonado)}`, `<div>
+      ${abonos.map(a => {
+        const fecha = a.created_at ? new Date(a.created_at).toLocaleDateString('es-CO') : '';
+        return htmlLinea([fecha, a.nota].filter(Boolean).join(' · ') || 'Abono', formatPesos(a.valor));
+      }).join('')}
+    </div>`) : ''}
+
+    <button class="btn texto" onclick="abrirMasOpciones()">Más opciones</button>
   `;
+  recordarSecciones(contenedor, seccionesAbiertas);
 }
 
 function htmlEstadoCompras() {
   const { items, gastos, totales } = ordenActual;
-  if (items.length === 0) return '';
-
   const gastadoPor = new Map();
   gastos.forEach(g => gastadoPor.set(g.componente, (gastadoPor.get(g.componente) || 0) + g.valor));
   const falta = items.reduce((suma, i) => suma + i.valor, 0) - totales.gastado;
 
   return `
-    <h3>🛒 Estado de compras</h3>
-    <div class="resumen-cotizacion">
-      ${items.map(item => {
-        const gastado = gastadoPor.get(item.componente) || 0;
-        return `
-          <div class="fila-resumen">
-            <span>${escapeHtml(item.componente)}</span>
-            <span style="color:${item.valor > gastado ? '#e53e3e' : '#276749'}">${gastado > 0 ? formatPesos(gastado) : '⏳ Pendiente'}</span>
-          </div>`;
+    ${items.length ? `<div>
+      ${items.map(i => {
+        const gastado = gastadoPor.get(i.componente) || 0;
+        return htmlLinea(i.componente, gastado > 0 ? formatPesos(gastado) : 'Sin comprar');
       }).join('')}
-      <div class="fila-resumen total"><span>Total comprado</span><span>${formatPesos(totales.gastado)}</span></div>
-      <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
-        <span>${falta > 0 ? 'Falta comprar' : '✅ Todo comprado'}</span>
-        <span>${formatPesos(Math.abs(falta))}</span>
-      </div>
+      ${htmlLinea('Total comprado', formatPesos(totales.gastado), 'total')}
+      ${htmlLinea(falta > 0 ? 'Falta comprar' : '✅ Todo comprado', formatPesos(Math.abs(falta)))}
+    </div>` : ''}
+    <button class="btn claro" onclick="abrirCompra()">🛒 Registrar compra</button>
+  `;
+}
+
+/** Análisis de ganancia de una orden cerrada. */
+function htmlAnalisis() {
+  const { orden, totales } = ordenActual;
+  const cobrado = orden.cobrado_real || 0;
+  const ganancia = cobrado - totales.gastado;
+  const margenReal = cobrado > 0 ? (ganancia / cobrado * 100) : 0;
+  const cumplio = margenReal >= orden.porcentaje_margen;
+  return `
+    <div class="tarjeta">
+      <h3>Cómo le fue con esta orden</h3>
+      ${htmlLinea('Cobró', formatPesos(cobrado))}
+      ${htmlLinea('Gastó en materiales', formatPesos(totales.gastado))}
+      ${htmlLinea('Le quedó', formatPesos(ganancia), 'total')}
+      ${htmlLinea('Margen real', `${margenReal.toFixed(1)}%`)}
+      ${htmlLinea('Margen esperado', `${orden.porcentaje_margen}%`)}
+      ${htmlLinea('Cobrado menos precio cotizado', formatPesos(cobrado - (orden.precio_sugerido || 0)))}
+      <p><b>${cumplio ? '✅ ¡Objetivo cumplido!' : '⚠️ Por debajo del objetivo'}</b></p>
     </div>
   `;
+}
+
+function abrirMasOpciones() {
+  const { orden, totales } = ordenActual;
+  const cerrada = orden.estado === 'cerrada';
+  const conBotonDeAbono = !cerrada && totales.abonado < (orden.precio_sugerido || 0);
+  abrirHoja(`
+    <h2>Más opciones</h2>
+    <p class="suave">${escapeHtml(orden.numero_orden)} · ${escapeHtml(orden.cliente)}</p>
+    ${cerrada ? '' : '<button class="btn claro" onclick="cerrarOrden()">🏁 Cerrar la orden</button>'}
+    ${conBotonDeAbono ? '' : '<button class="btn claro" onclick="abrirAbono()">💵 Registrar otro abono</button>'}
+    <button class="btn claro peligro" onclick="borrarOrden()">🗑️ Borrar la orden</button>
+    <button class="btn texto" onclick="cerrarHoja()">Cancelar</button>
+  `);
+}
+
+/** Después de guardar algo: cierra las hojas y vuelve a pedir la orden. */
+async function recargarOrden(resultado, mensaje) {
+  ordenActual = null;
+  if (hojas.length) await moverHistorial(-hojas.length);
+  cargarDetalle(ordenActualId);
+  avisarGuardado(resultado, mensaje);
+}
+
+// =============================================
+// ABONOS
+// =============================================
+function abrirAbono() {
+  const { orden, totales } = ordenActual;
+  const falta = (orden.precio_sugerido || 0) - totales.abonado;
+  const hoja = abrirHoja(`
+    <h2>Registrar abono</h2>
+    <p>${escapeHtml(orden.cliente)}<br>${falta > 0 ? `Falta por cobrar: <b>${formatPesos(falta)}</b>` : 'Ya está pagada completa.'}</p>
+    <div><label for="valor-abono">¿Cuánto le pagaron?</label>${htmlPlata('valor-abono', 0, 'Valor del abono')}</div>
+    ${falta > 0 ? `<button class="chip" id="pago-todo" style="align-self:flex-start">Pagó todo: ${formatPesos(falta)}</button>` : ''}
+    <label>Nota <small>(si quiere)</small>
+      <input class="campo" type="text" id="nota-abono" maxlength="500" placeholder="Ej: Transferencia" /></label>
+    <button class="btn verde" onclick="guardarAbono()">Guardar abono</button>
+    <button class="btn texto" onclick="cerrarHoja()">Cancelar</button>
+  `);
+  if (falta > 0) {
+    hoja.querySelector('#pago-todo').onclick = () => {
+      const campo = hoja.querySelector('#valor-abono');
+      campo.value = formatMiles(falta);
+      quitarError(campo);
+    };
+  }
+}
+
+async function guardarAbono() {
+  const campo = document.getElementById('valor-abono');
+  const valor = leerMiles(campo.value);
+  if (valor <= 0) { marcarError(campo, 'Escriba cuánto le pagaron.'); campo.focus(); return; }
+
+  const resultado = await guardar('registrarAbono', {
+    orden_id: ordenActualId,
+    valor,
+    nota: document.getElementById('nota-abono').value.trim()
+  }, 'Guardando abono…');
+  if (!resultado) return;
+
+  const { orden } = resultado.data;
+  const falta = orden ? (orden.precio_sugerido || 0) - (orden.total_abonado || 0) : 0;
+  recargarOrden(resultado, falta > 0
+    ? `Abono guardado. Falta ${formatPesos(falta)}.`
+    : 'Abono guardado. La orden quedó pagada y cerrada.');
+}
+
+// =============================================
+// COMPRAS DE MATERIALES
+// =============================================
+function abrirCompra() {
+  const componentes = [...new Set(ordenActual.items.map(i => i.componente))];
+  const hoja = abrirHoja(`
+    <h2>Registrar compra</h2>
+    <p>${escapeHtml(ordenActual.orden.cliente)}<br>Escriba solo lo que compró esta vez.</p>
+    ${componentes.map((nombre, n) => {
+      const cotizado = ordenActual.items.filter(i => i.componente === nombre).reduce((suma, i) => suma + i.valor, 0);
+      return `<div data-compra="${escapeHtml(nombre)}"><label for="compra-${n}">${escapeHtml(nombre)}
+        <small>cotizado en ${formatPesos(cotizado)}</small></label>${htmlPlata(`compra-${n}`, 0, nombre, 'data-valor')}</div>`;
+    }).join('')}
+    <div id="otras-compras" class="lista"></div>
+    <datalist id="nombres-compra">${COMPONENTES.map(c => `<option value="${escapeHtml(c)}"></option>`).join('')}</datalist>
+    <button class="btn claro" onclick="agregarOtraCompra()">+ Agregar otro gasto</button>
+    <label>Nota <small>(si quiere)</small>
+      <input class="campo" type="text" id="nota-gasto" maxlength="500" placeholder="Ej: Compra del martes" /></label>
+    <p>Total de esta compra: <b id="gasto-total">${formatPesos(0)}</b></p>
+    <p class="error" id="compra-error" role="alert"></p>
+    <button class="btn verde" onclick="guardarGastos()">Guardar compra</button>
+    <button class="btn texto" onclick="cerrarHoja()">Cancelar</button>
+  `);
+  hoja.addEventListener('input', () => {
+    const total = leerCompras().reduce((suma, g) => suma + g.valor, 0);
+    hoja.querySelector('#gasto-total').textContent = formatPesos(total);
+    hoja.querySelector('#compra-error').textContent = '';
+  });
+  agregarOtraCompra();
+}
+
+function agregarOtraCompra() {
+  document.getElementById('otras-compras').insertAdjacentHTML('beforeend', `
+    <div data-compra="" class="costo"><label>Otro gasto
+      <input class="campo" type="text" data-nombre list="nombres-compra" autocomplete="off" maxlength="200" placeholder="¿Qué compró?" /></label>
+      ${htmlPlata('', 0, 'Valor del otro gasto', 'data-valor')}</div>`);
+}
+
+function leerCompras() {
+  return [...document.querySelectorAll('.hoja [data-compra]')].map(fila => {
+    const nombre = fila.querySelector('[data-nombre]');
+    return {
+      componente: nombre ? nombre.value.trim() : fila.dataset.compra,
+      valor: leerMiles(fila.querySelector('[data-valor]').value),
+      campoNombre: nombre
+    };
+  }).filter(g => g.valor > 0);
+}
+
+async function guardarGastos() {
+  const compras = leerCompras();
+  if (compras.length === 0) {
+    document.getElementById('compra-error').textContent = 'Escriba el valor de lo que compró.';
+    return;
+  }
+  const sinNombre = compras.find(g => !g.componente);
+  if (sinNombre) { marcarError(sinNombre.campoNombre, 'Escriba qué compró.'); sinNombre.campoNombre.focus(); return; }
+
+  const resultado = await guardar('registrarGastos', {
+    orden_id: ordenActualId,
+    nota: document.getElementById('nota-gasto').value.trim(),
+    gastos: compras.map(({ componente, valor }) => ({ componente, valor }))
+  }, 'Guardando compra…');
+  if (!resultado) return;
+  seccionesAbiertas.add('compras');
+  recargarOrden(resultado, 'Compra guardada.');
+}
+
+// =============================================
+// CERRAR Y BORRAR LA ORDEN
+// =============================================
+async function cerrarOrden() {
+  const { orden, totales } = ordenActual;
+  // Mismo criterio que accionCerrarOrden_ en el servidor.
+  const cobradoFinal = totales.abonado > 0 ? totales.abonado : orden.cobrado_real || orden.precio_sugerido;
+  const ganancia = cobradoFinal - totales.gastado;
+  const margen = cobradoFinal > 0 ? (ganancia / cobradoFinal * 100).toFixed(1) : 0;
+
+  const confirmado = await preguntar({
+    titulo: '¿Cerrar esta orden?',
+    html: `<div>
+        ${htmlLinea('Cobrado', formatPesos(cobradoFinal))}
+        ${htmlLinea('Gastado en materiales', formatPesos(totales.gastado))}
+        ${htmlLinea('Ganancia', formatPesos(ganancia), 'total')}
+        ${htmlLinea('Margen', `${margen}%`)}
+      </div>
+      ${totales.abonado > 0 ? '' : '<p>No hay abonos registrados: se cuenta como pagada completa.</p>'}`,
+    si: 'Sí, cerrar',
+    no: 'Todavía no'
+  });
+  if (!confirmado) return;
+
+  const resultado = await guardar('cerrarOrden', { id: ordenActualId }, 'Cerrando orden…');
+  if (resultado) recargarOrden(resultado, 'Orden cerrada.');
+}
+
+async function borrarOrden() {
+  const { orden } = ordenActual;
+  const confirmado = await preguntar({
+    titulo: '¿Borrar esta orden?',
+    texto: `${orden.numero_orden} · ${orden.cliente}\n${orden.descripcion || ''}`,
+    si: 'Sí, borrar',
+    no: 'No, dejarla',
+    peligro: true
+  });
+  if (!confirmado) return;
+
+  const resultado = await guardar('eliminarOrden', { id: orden.id }, 'Borrando…');
+  if (!resultado) return;
+  await irAInicio();
+  avisar(`Se borró la orden de ${orden.cliente}.`);
 }
 
 // =============================================
@@ -586,83 +879,6 @@ function compartirWhatsApp() {
 
   const url = `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
   window.open(url, '_blank');
-}
-
-// =============================================
-// PANTALLA: GASTOS REALES
-// =============================================
-function abrirGastos() {
-  const { orden } = ordenActual;
-  activarPantalla('pantalla-gastos');
-  document.getElementById('gastos-orden-info').textContent = `${orden.numero_orden} - ${orden.cliente}`;
-  document.getElementById('gastos-otros-lista').innerHTML = '';
-  pintarComponentes(document.getElementById('gastos-lista'), calcularTotalGasto);
-  resetearCampos('pantalla-gastos');
-  calcularTotalGasto();
-}
-
-function agregarGastoOtro() {
-  agregarFilaLibre(document.getElementById('gastos-otros-lista'), calcularTotalGasto);
-}
-
-function calcularTotalGasto() {
-  const total = leerConceptos('gastos-lista', 'gastos-otros-lista').reduce((suma, g) => suma + g.valor, 0);
-  document.getElementById('gasto-total').textContent = formatPesos(total);
-}
-
-async function guardarGastos() {
-  const gastos = leerConceptos('gastos-lista', 'gastos-otros-lista');
-  if (gastos.length === 0) { alert('Por favor registra al menos un gasto'); return; }
-  const problema = revisarConceptos(gastos);
-  if (problema) { alert(problema); return; }
-
-  const resultado = await guardar('registrarGastos', {
-    orden_id: ordenActualId,
-    nota: document.getElementById('nota-gasto').value.trim(),
-    gastos: soloDatos(gastos)
-  }, 'Guardando compra…');
-  if (!resultado) return;
-
-  avisarGuardado(resultado, '✅ Gastos guardados correctamente');
-  cargarDetalle(ordenActualId);
-}
-
-// =============================================
-// PANTALLA: ANÁLISIS
-// =============================================
-function abrirAnalisis() {
-  const { orden, totales } = ordenActual;
-  const cobrado = orden.cobrado_real || 0;
-  const ganancia = cobrado - totales.gastado;
-  const margenReal = cobrado > 0 ? (ganancia / cobrado * 100) : 0;
-  const margenEsperado = orden.porcentaje_margen;
-  const cumplio = margenReal >= margenEsperado;
-
-  activarPantalla('pantalla-analisis');
-  document.getElementById('analisis-contenido').innerHTML = `
-    <div class="analisis-card azul">
-      <div>💰 Cobrado al cliente</div>
-      <div class="valor">${formatPesos(cobrado)}</div>
-    </div>
-    <div class="analisis-card rojo">
-      <div>💸 Total gastado</div>
-      <div class="valor">${formatPesos(totales.gastado)}</div>
-    </div>
-    <div class="analisis-card ${ganancia >= 0 ? 'verde' : 'rojo'}">
-      <div>✅ Ganancia neta</div>
-      <div class="valor">${formatPesos(ganancia)}</div>
-    </div>
-    <div class="analisis-card ${cumplio ? 'verde' : 'rojo'}">
-      <div>📊 Margen real vs esperado</div>
-      <div class="valor">${margenReal.toFixed(1)}% vs ${escapeHtml(margenEsperado)}%</div>
-      <div>${cumplio ? '✅ ¡Objetivo cumplido!' : '⚠️ Por debajo del objetivo'}</div>
-    </div>
-    <div class="resumen-cotizacion">
-      ${filaResumen('Precio sugerido cotización', formatPesos(orden.precio_sugerido))}
-      ${filaResumen('Cobrado real', formatPesos(cobrado))}
-      <div class="fila-resumen total"><span>Diferencia</span><span>${formatPesos(cobrado - orden.precio_sugerido)}</span></div>
-    </div>
-  `;
 }
 
 // =============================================
@@ -706,69 +922,57 @@ function pintarDashboard() {
 
   let alertasHTML = '';
   if (vencidas.length > 0) {
-    alertasHTML += `<div class="analisis-card rojo">
-      <div>🚨 Órdenes vencidas (${vencidas.length})</div>
-      ${vencidas.map(o => `<div style="margin-top:8px;font-weight:bold">${escapeHtml(o.numero_orden)} - ${escapeHtml(o.cliente)}</div>`).join('')}
+    alertasHTML += `<div class="alerta roja">🚨 Órdenes vencidas (${vencidas.length})
+      ${vencidas.map(o => `<p>${escapeHtml(o.numero_orden)} - ${escapeHtml(o.cliente)}</p>`).join('')}
     </div>`;
   }
   if (proximasAVencer.length > 0) {
-    alertasHTML += `<div class="analisis-card" style="border-color:#f6ad55;background:#fffaf0">
-      <div>⚠️ Próximas a vencer (${proximasAVencer.length})</div>
-      ${proximasAVencer.map(o => `<div style="margin-top:8px;font-weight:bold;color:#c05621">${escapeHtml(o.numero_orden)} - ${escapeHtml(o.cliente)} → ${o.fecha_entrega === hoy ? 'HOY' : escapeHtml(formatFecha(o.fecha_entrega))}</div>`).join('')}
+    alertasHTML += `<div class="alerta naranja">⚠️ Próximas a vencer (${proximasAVencer.length})
+      ${proximasAVencer.map(o => `<p>${escapeHtml(o.numero_orden)} - ${escapeHtml(o.cliente)} → ${o.fecha_entrega === hoy ? 'HOY' : escapeHtml(formatFecha(o.fecha_entrega))}</p>`).join('')}
     </div>`;
   }
 
   document.getElementById('dashboard-contenido').innerHTML = `
-    <h3>📅 Mes actual</h3>
-    <div class="analisis-card azul">
-      <div>💰 Cotizado este mes</div>
-      <div class="valor">${formatPesos(sumar(ordenesMes, 'precio_sugerido'))}</div>
-    </div>
-    <div class="analisis-card verde">
-      <div>✅ Cobrado este mes</div>
-      <div class="valor">${formatPesos(sumar(ordenesMes, 'cobrado_real'))}</div>
-    </div>
-
-    <h3>📊 Resumen general</h3>
-    <div class="resumen-cotizacion">
-      <div class="fila-resumen"><span>Total órdenes</span><span>${total}</span></div>
-      <div class="fila-resumen"><span>📝 En cotización</span><span>${pendientes}</span></div>
-      <div class="fila-resumen"><span>✅ Aprobadas</span><span>${aprobadas}</span></div>
-      <div class="fila-resumen"><span>🏁 Cerradas</span><span>${cerradas}</span></div>
-      <div class="fila-resumen total"><span>Total cotizado</span><span>${formatPesos(sumar(ordenes, 'precio_sugerido'))}</span></div>
-      <div class="fila-resumen total"><span>Total cobrado</span><span>${formatPesos(sumar(ordenes, 'cobrado_real'))}</span></div>
-      <div class="fila-resumen total" style="color:#276749"><span>💚 Total utilidades</span><span>${formatPesos(totalUtilidades)}</span></div>
-    </div>
-
     ${alertasHTML}
 
-    <h3>📋 Todas las órdenes</h3>
+    <div class="tarjeta">
+      <p class="suave">Cobrado este mes</p>
+      <p class="cifra positiva">${formatPesos(sumar(ordenesMes, 'cobrado_real'))}</p>
+      <p style="margin-top:6px">Cotizado este mes: <b>${formatPesos(sumar(ordenesMes, 'precio_sugerido'))}</b></p>
+    </div>
+
+    <div class="tarjeta">
+      <h3>Resumen general</h3>
+      ${htmlLinea('Total órdenes', total)}
+      ${htmlLinea('📝 En cotización', pendientes)}
+      ${htmlLinea('✅ Aprobadas', aprobadas)}
+      ${htmlLinea('🏁 Cerradas', cerradas)}
+      ${htmlLinea('Total cotizado', formatPesos(sumar(ordenes, 'precio_sugerido')))}
+      ${htmlLinea('Total cobrado', formatPesos(sumar(ordenes, 'cobrado_real')))}
+      ${htmlLinea('💚 Total utilidades', formatPesos(totalUtilidades), 'total')}
+    </div>
+
+    <button class="btn claro" onclick="exportarExcel()">📊 Descargar Excel con todas las órdenes</button>
+
+    <h3>Todas las órdenes</h3>
     ${ordenes.map(o => {
       const aprobada = o.estado_aprobacion === 'aprobada';
       return `
-      <div class="tarjeta-orden">
-        <div class="orden-numero">${escapeHtml(o.numero_orden)}</div>
-        <div class="orden-cliente">${escapeHtml(o.cliente)}</div>
-        <div class="orden-descripcion">${escapeHtml(o.descripcion)}</div>
-        <div class="orden-footer">
+      <div class="tarjeta">
+        <div class="chico suave">${escapeHtml(o.numero_orden)}</div>
+        <div class="cliente">${escapeHtml(o.cliente)}</div>
+        <div>${escapeHtml(o.descripcion)}</div>
+        <div class="pie-tarjeta">
           <span class="badge ${escapeHtml(o.estado)}">${escapeHtml(o.estado)}</span>
-          <span class="badge ${aprobada ? 'cerrada' : 'cotizacion'}">
-            ${aprobada ? '✅ Aprobada' : '⏳ Pendiente'}
-          </span>
+          <span class="badge ${aprobada ? 'cerrada' : 'cotizacion'}">${aprobada ? '✅ Aprobada' : '⏳ Pendiente'}</span>
         </div>
         ${o.estado !== 'cerrada' ? `
-        <button class="btn-principal ${aprobada ? 'naranja' : 'verde'}"
-          style="margin-top:10px;font-size:14px;padding:10px"
+        <button class="btn ${aprobada ? 'claro' : 'verde'}" style="margin-top:10px"
           onclick="cambiarAprobacion(${Number(o.id)}, '${aprobada ? 'pendiente' : 'aprobada'}')">
           ${aprobada ? '↩️ Marcar como pendiente' : '✅ Marcar como aprobada'}
         </button>` : ''}
       </div>`;
     }).join('')}
-
-    <h3>📥 Exportar datos</h3>
-    <button class="btn-principal" onclick="exportarExcel()">
-      📊 Descargar Excel con todas las órdenes
-    </button>
   `;
 }
 
@@ -814,7 +1018,7 @@ function generarCsv(ordenes) {
 }
 
 function exportarExcel() {
-  if (ordenesDashboard.length === 0) { alert('No hay órdenes para exportar'); return; }
+  if (ordenesDashboard.length === 0) { avisar('No hay órdenes para descargar.'); return; }
   const blob = new Blob(['\ufeff' + generarCsv(ordenesDashboard)], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -1043,111 +1247,18 @@ async function generarPDF() {
 }
 
 // =============================================
-// BORRAR ORDEN
-// =============================================
-async function borrarOrden() {
-  if (!confirm(`¿Estás seguro de que quieres borrar la cotización ${ordenActual.orden.numero_orden} de ${ordenActual.orden.cliente}?\n\nDejará de aparecer en la app.`)) return;
-
-  const resultado = await guardar('eliminarOrden', { id: ordenActualId }, 'Borrando…');
-  if (!resultado) return;
-  ordenActual = null;
-  ordenActualId = null;
-  alert('✅ Cotización borrada correctamente');
-  mostrarPantalla('pantalla-inicio');
-}
-
-// =============================================
-// PANTALLA: ABONOS
-// =============================================
-function abrirAbonos() {
-  activarPantalla('pantalla-abonos');
-  resetearCampos('pantalla-abonos');
-  pintarAbonos();
-}
-
-function pintarAbonos() {
-  const { orden, abonos, totales } = ordenActual;
-  const falta = (orden.precio_sugerido || 0) - totales.abonado;
-
-  document.getElementById('abonos-orden-info').textContent = `${orden.numero_orden} - ${orden.cliente}`;
-  document.getElementById('resumen-cobro').innerHTML = `
-    ${filaResumen('💰 Valor a cobrar', formatPesos(orden.precio_sugerido))}
-    ${filaResumen('✅ Total abonado', formatPesos(totales.abonado))}
-    <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
-      <span>${falta > 0 ? '⏳ Falta por cobrar' : '✅ Pagado completo'}</span>
-      <span>${formatPesos(Math.abs(falta))}</span>
-    </div>
-  `;
-  document.getElementById('lista-abonos-detalle').innerHTML = abonos.length === 0
-    ? '<p class="cargando">No hay abonos registrados</p>'
-    : abonos.map(a => `
-        <div class="tarjeta-orden">
-          <div class="orden-cliente">${formatPesos(a.valor)}</div>
-          <div class="orden-descripcion">${escapeHtml(a.nota || 'Sin nota')}</div>
-          <div class="orden-numero">${a.created_at ? escapeHtml(new Date(a.created_at).toLocaleDateString('es-CO')) : ''}</div>
-        </div>
-      `).join('');
-}
-
-async function guardarAbono() {
-  const valor = Math.round(Number(document.getElementById('valor-abono').value)) || 0;
-  if (valor <= 0) { alert('Por favor escribe el valor del abono'); return; }
-
-  const resultado = await guardar('registrarAbono', {
-    orden_id: ordenActualId,
-    valor,
-    nota: document.getElementById('nota-abono').value.trim()
-  }, 'Guardando abono…');
-  if (!resultado) return;
-
-  resetearCampos('pantalla-abonos');
-  avisarGuardado(resultado, '✅ Abono guardado');
-
-  // Los totales anteriores ya no valen: se vuelven a pedir.
-  ordenActual = null;
-  document.getElementById('resumen-cobro').innerHTML = '';
-  const id = ordenActualId;
-  cargarEn(
-    document.getElementById('lista-abonos-detalle'),
-    () => leerApi('obtenerOrden', { id }),
-    datos => { ordenActual = datos; pintarAbonos(); }
-  );
-}
-
-// =============================================
-// CERRAR ORDEN
-// =============================================
-async function cerrarOrden() {
-  const { orden, totales } = ordenActual;
-  // Mismo criterio que accionCerrarOrden_ en el servidor.
-  const cobradoFinal = totales.abonado > 0 ? totales.abonado : orden.cobrado_real || orden.precio_sugerido;
-  const ganancia = cobradoFinal - totales.gastado;
-  const margen = cobradoFinal > 0 ? (ganancia / cobradoFinal * 100).toFixed(1) : 0;
-
-  const confirmado = confirm(
-    `¿Cerrar esta orden?\n\n` +
-    `💰 Cobrado: ${formatPesos(cobradoFinal)}\n` +
-    `💸 Gastado en materiales: ${formatPesos(totales.gastado)}\n` +
-    `✅ Ganancia: ${formatPesos(ganancia)}\n` +
-    `📊 Margen: ${margen}%\n\n` +
-    `Una vez cerrada quedará en el análisis de ganancia.`
-  );
-  if (!confirmado) return;
-
-  const resultado = await guardar('cerrarOrden', { id: ordenActualId }, 'Cerrando orden…');
-  if (!resultado) return;
-  alert('✅ Orden cerrada correctamente');
-  cargarDetalle(ordenActualId);
-}
-
-// =============================================
 // INICIAR APP
 // =============================================
 function iniciarApp() {
   document.getElementById('franja-prueba').hidden = !ES_PRUEBA;
-  if (!URL_API) activarPantalla('pantalla-sin-configurar');
-  else if (!claveActual()) pedirClave();
-  else mostrarPantalla('pantalla-inicio');
+  if (!URL_API) { activarPantalla('sin-configurar'); return; }
+
+  // Al recargar se vuelve a la misma pantalla, menos al formulario: ya está vacío.
+  if (history.state && history.state.pantalla) actual = history.state;
+  if (actual.pantalla === 'nueva') actual = { ...actual, pantalla: 'inicio', id: null };
+  history.replaceState(actual, '');
+  history.scrollRestoration = 'manual';
+  pintarRuta();
 }
 
 iniciarApp();

@@ -51,7 +51,7 @@ async function enviarPeticion(cuerpo, esperaMs) {
     if (control.signal.aborted) {
       throw new ErrorApi('TIEMPO_AGOTADO', 'El servidor tardó demasiado en responder.', true);
     }
-    throw new ErrorApi('RED', 'No hay conexión con el servidor. Revisa el internet.', true);
+    throw new ErrorApi('RED', 'No hay conexión con el servidor. Revise el internet.', true);
   } finally {
     clearTimeout(reloj);
   }
@@ -107,19 +107,20 @@ async function leerApi(accion, datos = {}) {
 // devuelve lo que ya guardó en lugar de duplicarlo.
 const escriturasInciertas = new Map();
 
+const claveOperacion = (accion, datos) => `${accion}:${datos.id || datos.orden_id || ''}`;
+
+/** true si un intento anterior quedó en duda y ahora se quiere guardar algo diferente. */
+function hayIntentoDistinto(accion, datos) {
+  const previa = escriturasInciertas.get(claveOperacion(accion, datos));
+  return !!previa && previa.firma !== JSON.stringify(datos);
+}
+
 /** Devuelve { data, yaEstaba }. yaEstaba: la había guardado un intento anterior. */
 async function escribirApi(accion, datos) {
-  const operacion = `${accion}:${datos.id || datos.orden_id || ''}`;
+  const operacion = claveOperacion(accion, datos);
   const firma = JSON.stringify(datos);
   const previa = escriturasInciertas.get(operacion);
   const esRepeticion = !!previa && previa.firma === firma;
-
-  if (previa && !esRepeticion && !confirm(
-    'El intento anterior falló y no sabemos si alcanzó a guardarse. ' +
-    'Ahora los datos son distintos: si continúas, podría quedar repetido.\n\n¿Guardar de todas formas?'
-  )) {
-    throw new ErrorApi('CANCELADO', '');
-  }
 
   const requestId = esRepeticion ? previa.requestId : crypto.randomUUID();
   try {
@@ -129,7 +130,7 @@ async function escribirApi(accion, datos) {
   } catch (e) {
     if (e.incierto) {
       escriturasInciertas.set(operacion, { firma, requestId });
-      e.message += '\n\nNo sabemos si alcanzó a guardarse. Intenta otra vez sin cambiar los datos: no se va a duplicar.';
+      e.message += '\n\nNo sabemos si alcanzó a guardarse. Intente otra vez sin cambiar los datos: no se va a duplicar.';
     }
     throw e;
   }

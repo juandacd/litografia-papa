@@ -8,60 +8,64 @@
 </head>
 <body>
 
-  <div id="franja-prueba" class="franja-prueba" hidden>🧪 PRUEBAS: datos ficticios</div>
-
   <!-- Se muestra encima de todo mientras se guarda -->
   <div id="ocupado" class="ocupado" role="status">
     <div class="ocupado-caja"><span class="girador"></span> <span id="ocupado-texto"></span></div>
   </div>
 
   <div id="app">
+  <div id="avisos"></div>
+  <div id="hojas"></div>
+
+  <div id="pantallas">
+  <div id="franja-prueba" class="franja-prueba" hidden>🧪 PRUEBAS: datos ficticios</div>
 
   <!-- PANTALLA: SITIO SIN SERVIDOR CONFIGURADO -->
   <div id="pantalla-sin-configurar" class="pantalla">
     <div class="header"><h1>📋 Litografía</h1></div>
-    <div class="analisis-card rojo">
-      <div class="valor" style="font-size:20px">⚙️ App sin configurar</div>
-      <p style="margin-top:8px">Este sitio todavía no tiene conectado el servidor de datos. No se puede cotizar ni consultar órdenes desde aquí.</p>
+    <div class="contenido">
+      <div class="alerta roja">⚙️ App sin configurar
+        <p>Este sitio todavía no tiene conectado el servidor de datos. No se puede cotizar ni consultar órdenes desde aquí.</p>
+      </div>
     </div>
   </div>
 
   <!-- PANTALLA: CLAVE DE ACCESO -->
   <div id="pantalla-clave" class="pantalla">
     <div class="header"><h1>📋 Litografía</h1></div>
-    <form class="formulario" onsubmit="entrar(event)">
-      <label for="clave">Clave de acceso</label>
-      <input type="password" id="clave" autocomplete="current-password" autocapitalize="off" spellcheck="false" />
-      <p class="subtitulo">Solo se pide una vez en este dispositivo.</p>
+    <form class="contenido" onsubmit="entrar(event)">
+      <label>Clave de acceso
+        <input class="campo" type="password" id="clave" autocomplete="current-password" autocapitalize="off" spellcheck="false" /></label>
+      <p class="suave">Solo se pide una vez en este celular.</p>
       <p id="clave-error" class="error" role="alert"></p>
-      <button class="btn-principal">Entrar</button>
+      <button class="btn">Entrar</button>
     </form>
   </div>
 
-  <!-- PANTALLA 1: INICIO -->
+  <!-- PANTALLA: INICIO -->
   <div id="pantalla-inicio" class="pantalla">
     <div class="header">
-      <h1>📋 Litografía</h1>
-      <p class="subtitulo">Órdenes de trabajo</p>
+      <div>
+        <h1>📋 Litografía</h1>
+        <p class="chico suave">Órdenes de trabajo</p>
+      </div>
     </div>
-    <button class="btn-principal" onclick="mostrarPantalla('pantalla-nueva-orden')">
-      + Nueva Cotización
-    </button>
-    <button class="btn-principal verde" onclick="mostrarPantalla('pantalla-dashboard')">
-      📊 Cuadro de Control
-    </button>
-    <div id="lista-ordenes" class="lista-ordenes"></div>
-    <button class="btn-salir" onclick="cerrarSesion()">🔒 Cerrar sesión</button>
+    <div class="contenido">
+      <button class="btn" onclick="navegar('nueva')">+ Nueva Cotización</button>
+      <button class="btn claro" onclick="navegar('dashboard')">📊 Cuadro de Control</button>
+      <div id="lista-ordenes" class="lista"></div>
+      <button class="btn texto" onclick="cerrarSesion()">🔒 Cerrar sesión</button>
+    </div>
   </div>
 
   <!-- PANTALLA 2: NUEVA COTIZACIÓN -->
-  <div id="pantalla-nueva-orden" class="pantalla">
+  <div id="pantalla-nueva" class="pantalla">
     <div class="header">
-      <button class="btn-volver" onclick="mostrarPantalla('pantalla-inicio')">← Volver</button>
+      <button class="btn-volver" onclick="volver()">← Volver</button>
       <h2>Nueva Cotización</h2>
     </div>
 
-    <div class="formulario">
+    <div class="contenido">
       <label>Cliente</label>
       <input type="text" id="cliente" maxlength="200" placeholder="Nombre del cliente" />
 
@@ -132,93 +136,31 @@
     </div>
   </div>
 
-  <!-- PANTALLA 3: DETALLE DE ORDEN -->
+  <!-- PANTALLA: DETALLE DE ORDEN -->
   <div id="pantalla-detalle" class="pantalla">
     <div class="header">
-      <button class="btn-volver" onclick="mostrarPantalla('pantalla-inicio')">← Volver</button>
-      <h2 id="detalle-titulo">Orden #</h2>
+      <button class="btn-volver" onclick="volver()">← Volver</button>
+      <h1 id="detalle-titulo">Orden</h1>
     </div>
-    <div id="detalle-contenido" class="formulario"></div>
+    <div id="detalle-contenido" class="contenido"></div>
   </div>
 
-  <!-- PANTALLA 4: REGISTRAR GASTOS REALES -->
-  <div id="pantalla-gastos" class="pantalla">
-    <div class="header">
-      <button class="btn-volver" onclick="volverADetalle()">← Volver</button>
-      <h2>💸 Compra de Materiales</h2>
-    </div>
-    <div class="formulario">
-      <p id="gastos-orden-info" class="subtitulo"></p>
-
-      <label>Nota (opcional, ej: "Compra martes")</label>
-      <input type="text" id="nota-gasto" maxlength="500" placeholder="Descripción de esta compra" />
-
-      <h3>Componentes comprados</h3>
-      <div id="gastos-lista"></div>
-
-      <h3>➕ Otros gastos</h3>
-      <div id="gastos-otros-lista"></div>
-      <button type="button" class="btn-principal" style="background:#718096;font-size:15px;padding:12px;margin-bottom:8px" onclick="agregarGastoOtro()">
-        + Añadir otro gasto
-      </button>
-
-      <div class="resumen-cotizacion">
-        <div class="fila-resumen"><span>Total esta compra:</span><span id="gasto-total">$0</span></div>
-      </div>
-
-      <button class="btn-principal" onclick="guardarGastos()">💾 Guardar esta compra</button>
-    </div>
-  </div>
-
-<!-- PANTALLA 5: ANÁLISIS -->
-  <div id="pantalla-analisis" class="pantalla">
-    <div class="header">
-      <button class="btn-volver" onclick="volverADetalle()">← Volver</button>
-      <h2>📊 Análisis de Orden</h2>
-    </div>
-    <div id="analisis-contenido" class="formulario"></div>
-  </div>
-
-  <!-- PANTALLA 7: ABONOS -->
-  <div id="pantalla-abonos" class="pantalla">
-    <div class="header">
-      <button class="btn-volver" onclick="volverADetalle()">← Volver</button>
-      <h2>💵 Abonos</h2>
-    </div>
-    <div class="formulario">
-      <p id="abonos-orden-info" class="subtitulo"></p>
-
-      <div id="resumen-cobro" class="resumen-cotizacion" style="margin-bottom:16px"></div>
-
-      <h3>Registrar nuevo abono</h3>
-      <label>Valor del abono ($)</label>
-      <input type="number" id="valor-abono" placeholder="$0" min="0" />
-
-      <label>Nota (opcional)</label>
-      <input type="text" id="nota-abono" maxlength="500" placeholder="Ej: Anticipo inicial" />
-
-      <button class="btn-principal verde" onclick="guardarAbono()">💾 Guardar Abono</button>
-
-      <h3>Abonos registrados</h3>
-      <div id="lista-abonos-detalle"></div>
-    </div>
-  </div>
-
-  <!-- PANTALLA 6: DASHBOARD -->
+  <!-- PANTALLA: CUADRO DE CONTROL -->
   <div id="pantalla-dashboard" class="pantalla">
     <div class="header">
-      <button class="btn-volver" onclick="mostrarPantalla('pantalla-inicio')">← Volver</button>
-      <h2>📊 Cuadro de Control</h2>
+      <button class="btn-volver" onclick="volver()">← Volver</button>
+      <h1>Cuadro de Control</h1>
     </div>
-    <div id="dashboard-contenido" class="formulario">
-    </div>
+    <div id="dashboard-contenido" class="contenido"></div>
   </div>
 
+  </div>
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="config.js"></script>
   <script src="api.js"></script>
+  <script src="navegacion.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
