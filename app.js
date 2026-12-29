@@ -8,6 +8,10 @@ function escapeHtml(valor) {
   ));
 }
 
+/** Nombre del estado para mostrar. El valor guardado y las clases de CSS no cambian. */
+const NOMBRES_ESTADO = { 'cotizacion': 'Cotización', 'en-proceso': 'En proceso', 'cerrada': 'Cerrada' };
+const nombreEstado = estado => NOMBRES_ESTADO[estado] || estado;
+
 function formatPesos(valor) {
   return new Intl.NumberFormat('es-CO', {
     style: 'currency',
@@ -300,7 +304,7 @@ function cargarOrdenes() {
         <div>${escapeHtml(orden.descripcion)}</div>
         <div class="pie-tarjeta">
           <span class="chico">${orden.fecha_entrega ? '📅 ' + escapeHtml(formatFecha(orden.fecha_entrega)) : ''}</span>
-          <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(orden.estado)}</span>
+          <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(nombreEstado(orden.estado))}</span>
         </div>
       `;
       contenedor.appendChild(tarjeta);
@@ -368,7 +372,7 @@ function pintarDetalle() {
       ${orden.descripcion ? `<p style="font-size:20px">${escapeHtml(orden.descripcion)}</p>` : ''}
       ${orden.fecha_entrega ? `<p>📅 Entrega: ${escapeHtml(formatFecha(orden.fecha_entrega))}</p>` : ''}
       <div class="chips" style="margin-top:8px">
-        <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(orden.estado)}</span>
+        <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(nombreEstado(orden.estado))}</span>
         <span class="badge ${aprobada ? 'cerrada' : 'cotizacion'}">${aprobada ? '✅ Aprobada' : '⏳ Pendiente'}</span>
       </div>
     </div>
@@ -784,7 +788,7 @@ function pintarDashboard() {
         <div class="cliente">${escapeHtml(o.cliente)}</div>
         <div>${escapeHtml(o.descripcion)}</div>
         <div class="pie-tarjeta">
-          <span class="badge ${escapeHtml(o.estado)}">${escapeHtml(o.estado)}</span>
+          <span class="badge ${escapeHtml(o.estado)}">${escapeHtml(nombreEstado(o.estado))}</span>
           <span class="badge ${aprobada ? 'cerrada' : 'cotizacion'}">${aprobada ? '✅ Aprobada' : '⏳ Pendiente'}</span>
         </div>
         ${o.estado !== 'cerrada' ? `
