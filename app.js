@@ -894,9 +894,13 @@ async function generarPDF() {
   y += logoAlto + 10;
 
   // Fecha y cliente
-  const fechaHoy = new Date().toLocaleDateString('es-CO', { year: 'numeric', month: 'long', day: 'numeric' });
+  // Fecha en que se creó la cotización, siempre en hora de Colombia
+  const creada = orden.created_at ? new Date(orden.created_at) : new Date();
+  const fechaCotizacion = creada.toLocaleDateString('es-CO', {
+    year: 'numeric', month: 'long', day: 'numeric', timeZone: 'America/Bogota'
+  });
   doc.setFontSize(10);
-  doc.text(`Medellín, ${fechaHoy}`, margenIzq, y);
+  doc.text(`Medellín, ${fechaCotizacion}`, margenIzq, y);
   y += 8;
   doc.text('Señores', margenIzq, y);
   y += 6;
