@@ -36,9 +36,9 @@ const COSTOS_PRINCIPALES = [
 // Costos que además son un dato del PDF. Se escriben juntos, una sola vez. Si
 // el trabajo no lleva ese costo, el dato se puede escribir en "Datos para el PDF".
 const DETALLES = {
-  'Papel carátula': { campo: 'papelCaratula', pregunta: '¿Cuál papel?', ejemplo: 'Ej: Propalcote 150 grs' },
-  'Papel interior': { campo: 'papelInterior', pregunta: '¿Cuál papel?', ejemplo: 'Ej: Bond 75 grs' },
-  'Acabado': { campo: 'acabado', pregunta: '¿Cuál acabado?', ejemplo: 'Ej: Laminado mate, argollado' }
+  'Papel carátula': { campo: 'papelCaratula', titulo: 'Material', pregunta: '¿Qué material?', ejemplo: 'Ej: Propalcote 150 grs' },
+  'Papel interior': { campo: 'papelCaratula', titulo: 'Material', pregunta: '¿Qué material?', ejemplo: 'Ej: Propalcote 150 grs' },
+  'Acabado': { campo: 'acabado', titulo: 'Acabados', pregunta: '¿Cuáles acabados?', ejemplo: 'Ej: Laminado mate' }
 };
 
 // Los mismos valores por defecto que DEFECTOS en apps-script/Code.gs
@@ -55,10 +55,10 @@ function cotizacionVacia() {
     cliente: '', descripcion: '', cantidad: '', fecha: '',
     items: [], // { componente, valor, libre }  libre: el nombre lo escribe el usuario
     pdf: {
-      trabajo: '', tamano: '', tintaInterna: '', tintaCaratula: '',
-      papelCaratula: '', papelInterior: '', acabado: '', pago: PAGO_DEFECTO
+      trabajo: '', tamano: '', tintaInterna: '',
+      papelCaratula: '', acabado: '', pago: PAGO_DEFECTO, notas: ''
     },
-    trabajoEditado: false, // mientras sea false, "Trabajo" copia la descripción
+    trabajoEditado: false, // mientras sea false, "Servicio" copia la descripción
     extras: [], // { nombre, valor }
     indirectos: String(PORCENTAJES_DEFECTO.indirectos),
     margen: String(PORCENTAJES_DEFECTO.margen),
@@ -99,6 +99,7 @@ function hacerOtraIgual() {
 
   Object.keys(c.pdf).forEach(campo => { c.pdf[campo] = texto(viejos[campo]); });
   c.pdf.pago = texto(viejos.pago || viejos.formaPago || PAGO_DEFECTO); // formaPago: nombre antiguo
+  c.pdf.papelCaratula = c.pdf.papelCaratula || texto(viejos.papelInterior); // órdenes antiguas
   const trabajoAutomatico = c.descripcion.slice(0, 300);
   c.pdf.trabajo = c.pdf.trabajo || trabajoAutomatico;
   c.trabajoEditado = c.pdf.trabajo !== trabajoAutomatico;
@@ -126,7 +127,9 @@ function htmlCampo(id, etiqueta, valor, atributos) {
 }
 
 function htmlCosto(item, n) {
-  const detalle = !item.libre && DETALLES[item.componente];
+  let detalle = !item.libre && DETALLES[item.componente];
+  // Dos costos pueden compartir un dato (los dos papeles): se pregunta una sola vez.
+  if (detalle && cotizacion.items.findIndex(i => !i.libre && DETALLES[i.componente]?.campo === detalle.campo) !== n) detalle = null;
   return `
     <div class="costo">
       <div class="titulo">
@@ -167,7 +170,7 @@ function pintarCotizacion() {
       <label>Fecha de entrega <input class="campo" type="date" id="cot-fecha" data-campo="fecha" value="${escapeHtml(c.fecha)}" /></label>
     `)}
     ${seccion('costos', '2. Los costos', `
-      ${c.items.map(htmlCosto).join('')}
+      ${c.items.map((item, n) => htmlCosto(item, n)).join('')}
       <p><b>${c.items.length ? '¿Lleva algo más?' : 'Toque lo que lleva este trabajo'}</b></p>
       <div class="chips">
         ${ofrecidos.filter(x => !usados.has(x)).map(x => `<button class="chip" data-agregar="${escapeHtml(x)}">+ ${escapeHtml(x)}</button>`).join('')}
@@ -177,12 +180,14 @@ function pintarCotizacion() {
       <p class="error" id="error-costos" role="alert"></p>
     `)}
     ${seccion('pdf', '3. Datos para el PDF', `
-      ${pdf('trabajo', 'Trabajo', 'Ej: Cuaderno 80 hojas')}
+      ${pdf('trabajo', 'Servicio', 'Ej: Volantes full color')}
       ${pdf('tamano', 'Tamaño', 'Ej: 22 x 17 cms')}
-      ${pdf('tintaInterna', 'Tinta interna', 'Ej: 1x1')}
-      ${pdf('tintaCaratula', 'Tinta carátula', 'Ej: A todo color')}
-      ${Object.keys(DETALLES).filter(x => !usados.has(x)).map(x => pdf(DETALLES[x].campo, x, DETALLES[x].ejemplo)).join('')}
+      ${pdf('tintaInterna', 'Tintas', 'Ej: Full color 4x0')}
+      ${[...new Map(Object.values(DETALLES).map(x => [x.campo, x])).values()]
+        .filter(x => ![...usados].some(u => DETALLES[u]?.campo === x.campo))
+        .map(x => pdf(x.campo, x.titulo, x.ejemplo)).join('')}
       ${pdf('pago', 'Forma de pago', 'Ej: 50% al contratar, 50% entrega')}
+      ${pdf('notas', 'Notas adicionales', 'Ej: Diseño suministrado por el cliente')}
       ${c.extras.map((x, n) => `
         <div class="costo">
           <div class="titulo"><label for="extra-nombre-${n}">Otro dato</label>
@@ -246,7 +251,7 @@ function refrescarCotizacion() {
   resumen('costos', d.items.length
     ? `${d.items.length} ${d.items.length === 1 ? 'costo' : 'costos'} por ${formatPesos(precio.costo_base)}`
     : 'Papel, impresión, acabados…');
-  resumen('pdf', [c.pdf.trabajo, c.pdf.tamano, c.pdf.tintaInterna, c.pdf.tintaCaratula].filter(Boolean).join(' · ') || 'Tamaño, tintas y forma de pago');
+  resumen('pdf', [c.pdf.trabajo, c.pdf.tamano, c.pdf.tintaInterna].filter(Boolean).join(' · ') || 'Tamaño, tintas y forma de pago');
   resumen('porcentajes', `Indirectos ${d.pctIndirectos || 0}% · Margen ${d.pctMargen || 0}% · ${d.aplicaRete ? `Retefuente ${d.pctRete || 0}%` : 'Sin retefuente'}`);
 }
 
@@ -261,6 +266,7 @@ function verCuenta() {
       ${htmlLinea(`+ Indirectos (${d.pctIndirectos || 0}%)`, formatPesos(precio.indirectos))}
       ${htmlLinea(`+ Margen (${d.pctMargen || 0}%)`, formatPesos(precio.margen))}
       ${d.aplicaRete ? htmlLinea(`+ Retefuente (${d.pctRete || 0}%)`, formatPesos(precio.retefuente)) : ''}
+      ${precio.redondeo ? htmlLinea('+ Redondeo', formatPesos(precio.redondeo)) : ''}
       ${htmlLinea('Total', formatPesos(precio.total), 'total')}
       ${d.cantidad > 1 ? htmlLinea('Cada uno', formatPesos(precio.total / d.cantidad)) : ''}
     </div>
@@ -310,7 +316,8 @@ document.getElementById('cotizacion-contenido').addEventListener('click', e => {
   } else if (d.quitarCosto) {
     const [quitado] = c.items.splice(d.quitarCosto, 1);
     // El papel o acabado que se quita tampoco debe salir en el PDF.
-    if (!quitado.libre && DETALLES[quitado.componente]) c.pdf[DETALLES[quitado.componente].campo] = '';
+    const campo = !quitado.libre && DETALLES[quitado.componente]?.campo;
+    if (campo && !c.items.some(i => !i.libre && DETALLES[i.componente]?.campo === campo)) c.pdf[campo] = '';
   } else if (d.quitarExtra) {
     c.extras.splice(d.quitarExtra, 1);
   } else if (d.hacer === 'verMas') {

@@ -15,7 +15,7 @@
  *   importarCSVs, importarCSVsFinal, cargarDatosDePrueba
  */
 
-const VERSION_API = '1.0.0';
+const VERSION_API = '1.1.0';
 const ZONA = 'America/Bogota';
 
 const PROP_CLAVE = 'CLAVE_ACCESO';
@@ -438,7 +438,10 @@ function calcularPrecio_(costoBase, pctInd, pctMar, aplicaRete, pctRete) {
   const margen = Math.round((base + indirectos) * (pctMar || 0) / 100);
   const subtotal = base + indirectos + margen;
   const retefuente = aplicaRete ? Math.round(subtotal * (pctRete || 0) / 100) : 0;
-  return { costo_base: base, indirectos: indirectos, margen: margen, subtotal: subtotal, retefuente: retefuente, total: subtotal + retefuente };
+  // El precio a cobrar se redondea hacia ARRIBA al mil siguiente.
+  const total = Math.ceil((subtotal + retefuente) / 1000) * 1000;
+  const redondeo = total - subtotal - retefuente;
+  return { costo_base: base, indirectos: indirectos, margen: margen, subtotal: subtotal, retefuente: retefuente, redondeo: redondeo, total: total };
 }
 
 /**
@@ -469,7 +472,7 @@ function generarNumeroOrden_() {
 function normalizarCamposPdf_(c) {
   if (c == null) return {};
   if (!esObjeto_(c)) throw errorApi_('DATOS_INVALIDOS', 'campos_pdf debe ser un objeto.');
-  const claves = ['trabajo', 'tamano', 'tintaInterna', 'tintaCaratula', 'papelCaratula', 'papelInterior', 'acabado', 'pago'];
+  const claves = ['trabajo', 'tamano', 'tintaInterna', 'tintaCaratula', 'papelCaratula', 'papelInterior', 'acabado', 'pago', 'notas'];
   const r = {};
   claves.forEach(k => { r[k] = texto_(c[k], 'campos_pdf.' + k, 300, false) || ''; });
   if (!r.pago && c.formaPago) r.pago = texto_(c.formaPago, 'campos_pdf.formaPago', 300, false) || '';

@@ -107,7 +107,7 @@ $datos = @{
   items = @( @{ componente = "CTP"; valor = 100000 } )
 }
 $r1 = Invoke-Api "crearCotizacion" $datos $rid
-$r1.data.orden | Format-List numero_orden, precio_sugerido     # precio_sugerido = 154336
+$r1.data.orden | Format-List numero_orden, precio_sugerido     # precio_sugerido = 155000
 $r2 = Invoke-Api "crearCotizacion" $datos $rid
 $r2.repetida                                                   # True, y no se creó otra fila
 ```

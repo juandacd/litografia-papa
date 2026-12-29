@@ -50,7 +50,10 @@ function calcularPrecio(costoBase, pctInd, pctMar, aplicaRete, pctRete) {
   const margen = Math.round((base + indirectos) * (pctMar || 0) / 100);
   const subtotal = base + indirectos + margen;
   const retefuente = aplicaRete ? Math.round(subtotal * (pctRete || 0) / 100) : 0;
-  return { costo_base: base, indirectos, margen, subtotal, retefuente, total: subtotal + retefuente };
+  // El precio a cobrar se redondea hacia ARRIBA al mil siguiente.
+  const total = Math.ceil((subtotal + retefuente) / 1000) * 1000;
+  const redondeo = total - subtotal - retefuente;
+  return { costo_base: base, indirectos, margen, subtotal, retefuente, redondeo, total };
 }
 
 // =============================================
@@ -359,8 +362,10 @@ function pintarDetalle() {
   const aprobada = orden.estado_aprobacion === 'aprobada';
   // Una orden cerrada sin abonos se cuenta como cobrada (cobrado_real).
   const falta = precio - (cerrada ? Math.max(totales.abonado, orden.cobrado_real || 0) : totales.abonado);
-  // Órdenes viejas: el precio guardado puede diferir en pesos del desglose redondeado.
-  const ajuste = precio - desglose.total;
+  // Lo que va de la suma de las partes al precio guardado. En órdenes viejas
+  // puede no ser un redondeo al mil.
+  const ajuste = precio - (desglose.subtotal + desglose.retefuente);
+  const nombreAjuste = ajuste > 0 && precio % 1000 === 0 ? '+ Redondeo' : 'Ajuste';
   const seccion = (clave, titulo, resumen, contenido) =>
     htmlSeccion(clave, titulo, resumen, contenido, seccionesAbiertas.has(clave));
 
@@ -405,7 +410,7 @@ function pintarDetalle() {
       ${htmlLinea(`+ Indirectos (${orden.porcentaje_indirectos}%)`, formatPesos(desglose.indirectos))}
       ${htmlLinea(`+ Margen (${orden.porcentaje_margen}%)`, formatPesos(desglose.margen))}
       ${orden.aplica_retefuente ? htmlLinea(`+ Retefuente (${orden.porcentaje_retefuente}%)`, formatPesos(desglose.retefuente)) : ''}
-      ${ajuste !== 0 ? htmlLinea('Ajuste', formatPesos(ajuste)) : ''}
+      ${ajuste !== 0 ? htmlLinea(nombreAjuste, formatPesos(ajuste)) : ''}
       ${htmlLinea('Precio a cobrar', formatPesos(precio), 'total')}
     </div>`)}
 
@@ -667,22 +672,43 @@ function ofrecerDeshacer(orden) {
 // =============================================
 // WHATSAPP
 // =============================================
+/** Especificaciones que ve el cliente, iguales en el PDF y en WhatsApp. */
+function camposCotizacion(campos) {
+  return [
+    { label: 'SERVICIO', valor: campos.trabajo },
+    { label: 'TAMAÑO', valor: campos.tamano },
+    { label: 'TINTAS', valor: campos.tintaInterna },
+    { label: 'MATERIAL', valor: campos.papelCaratula },
+    { label: 'ACABADOS', valor: campos.acabado },
+    ...(campos.extras || []).map(e => ({ label: String(e.nombre || e.label || '').toUpperCase(), valor: e.valor }))
+  ].filter(c => c.label && c.valor);
+}
+
 function compartirWhatsApp() {
-  const { orden, items } = ordenActual;
-  let mensaje = `*COTIZACIÓN LITOGRAFÍA*\n`;
-  mensaje += `━━━━━━━━━━━━━━━━━━\n`;
-  mensaje += `📋 Orden: ${orden.numero_orden}\n`;
-  mensaje += `👤 Cliente: ${orden.cliente}\n`;
-  if (orden.descripcion) mensaje += `📦 Pedido: ${orden.descripcion}\n`;
-  if (orden.fecha_entrega) mensaje += `📅 Entrega: ${formatFecha(orden.fecha_entrega)}\n`;
-  mensaje += `━━━━━━━━━━━━━━━━━━\n`;
-  mensaje += `*DETALLE DE COSTOS:*\n`;
-  items.forEach(item => {
-    mensaje += `• ${item.componente}: ${formatPesos(item.valor)}\n`;
-  });
-  mensaje += `━━━━━━━━━━━━━━━━━━\n`;
-  mensaje += `💰 *TOTAL A COBRAR: ${formatPesos(orden.precio_sugerido)}*\n`;
-  mensaje += `\n_Gracias por su preferencia_ 🙏`;
+  const { orden } = ordenActual;
+  const campos = orden.campos_pdf || {};
+  const linea = `━━━━━━━━━━━━━━━━━━\n`;
+
+  // Sin costos internos: el cliente solo ve las especificaciones y el valor.
+  let mensaje = `*COTIZACIÓN DC SERVICIOS*\n`;
+  mensaje += linea;
+  mensaje += `Orden: ${orden.numero_orden}\n`;
+  mensaje += `${orden.cliente}\n`;
+  if (orden.fecha_entrega) mensaje += `Entrega: ${formatFecha(orden.fecha_entrega)}\n`;
+  mensaje += linea;
+
+  camposCotizacion(campos).forEach(c => { mensaje += `*${c.label}:* ${c.valor}\n`; });
+  if (orden.cantidad > 1) mensaje += `*CANTIDAD:* ${orden.cantidad}\n`;
+  mensaje += linea;
+
+  if (orden.cantidad > 1) mensaje += `*VALOR UNIT.:* ${formatPesos(orden.precio_sugerido / orden.cantidad)}\n`;
+  mensaje += `*VALOR TOTAL: ${formatPesos(orden.precio_sugerido)}*\n`;
+  mensaje += linea;
+
+  mensaje += `*FORMA DE PAGO:* ${campos.pago || campos.formaPago || PAGO_DEFECTO}\n`;
+  if (campos.notas) mensaje += `*NOTA:* ${campos.notas}\n`;
+  mensaje += `\n_Validez de la oferta: 15 días_\n`;
+  mensaje += `_Gracias por su preferencia_`;
 
   const url = `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
   window.open(url, '_blank');
@@ -752,6 +778,7 @@ function pintarDashboard() {
     <div class="tarjeta">
       <p class="suave">Cobrado este mes</p>
       <p class="cifra positiva">${formatPesos(sumar(ordenesMes, 'cobrado_real'))}</p>
+      <p style="margin-top:6px">🤝 Aprobado este mes: <b>${formatPesos(sumar(ordenesMes.filter(o => o.estado_aprobacion === 'aprobada'), 'precio_sugerido'))}</b></p>
       <p style="margin-top:6px">Cotizado este mes: <b>${formatPesos(sumar(ordenesMes, 'precio_sugerido'))}</b></p>
     </div>
 
@@ -920,7 +947,7 @@ async function generarPDF() {
   const nitX = logoX + (logoAncho / 2) - (nitAncho / 2);
   doc.text(nitTexto, nitX, y + logoAlto + 4);
 
-  y += logoAlto + 10;
+  y += logoAlto + 16;
 
   // Fecha y cliente
   // Fecha en que se creó la cotización, siempre en hora de Colombia
@@ -952,22 +979,7 @@ async function generarPDF() {
 
   // Campos del PDF
   const campos = orden.campos_pdf || {};
-  const camposBase = [
-    { label: 'TRABAJO', valor: campos.trabajo },
-    { label: 'TAMAÑO', valor: campos.tamano },
-    { label: 'TINTA INTERNA', valor: campos.tintaInterna },
-    { label: 'TINTA CARÁTULA', valor: campos.tintaCaratula },
-    { label: 'PAPEL CARÁT.', valor: campos.papelCaratula },
-    { label: 'PAPEL INT.', valor: campos.papelInterior },
-    { label: 'ACABADO', valor: campos.acabado },
-  ];
-
-  // Campos extras
-  const extras = campos.extras || [];
-  const todosLosCampos = [
-    ...camposBase.filter(c => c.valor),
-    ...extras.map(e => ({ label: e.nombre?.toUpperCase() || e.label?.toUpperCase(), valor: e.valor }))
-  ];
+  const todosLosCampos = camposCotizacion(campos);
 
   // Nombre y valor se parten en líneas, cada uno en su columna.
   todosLosCampos.forEach(campo => {
@@ -987,7 +999,7 @@ async function generarPDF() {
         doc.setFont('helvetica', 'normal');
         doc.text(valor[i], margenIzq + 45, y);
       }
-      y += i < lineas - 1 ? 5 : 7;
+      y += i < lineas - 1 ? 5 : 6 + lineas; // una línea: 7 mm
     }
   });
 
@@ -1024,20 +1036,26 @@ async function generarPDF() {
   doc.line(margenIzq, y, margenDer, y);
   y += 8;
 
-  // Notas
-  doc.setFont('helvetica', 'bold');
+  // Forma de pago y notas: título en negrita y texto al lado
   doc.setFontSize(9);
-  asegurarEspacio(0);
-  doc.text('LOS DISEÑOS ANTERIORES SERAN SUMINISTRADOS POR EL CLIENTE', margenIzq, y);
-  y += 8;
-
+  const parrafo = (titulo, texto, sangria) => {
+    doc.setFont('helvetica', 'normal');
+    const lineas = doc.splitTextToSize(String(texto), ancho - sangria);
+    asegurarEspacio((lineas.length - 1) * 4);
+    doc.setFont('helvetica', 'bold');
+    doc.text(titulo, margenIzq, y);
+    doc.setFont('helvetica', 'normal');
+    doc.text(lineas, margenIzq + sangria, y);
+    y += lineas.length * 5 + 6;
+  };
   // formaPago: nombre antiguo del campo
-  const formaPago = campos.pago || campos.formaPago || '50% al contratar y 50% contra entrega.';
-  const lineasPago = doc.splitTextToSize(`FORMA DE PAGO: ${formaPago}`, ancho);
-  asegurarEspacio((lineasPago.length - 1) * 4);
-  doc.text(lineasPago, margenIzq, y);
-  y += (lineasPago.length - 1) * 4;
-  y += 10;
+  parrafo('FORMA DE PAGO:', campos.pago || campos.formaPago || '50% al contratar y 50% contra entrega.', 42);
+  if (campos.notas) parrafo('NOTA:', campos.notas, 16);
+
+  asegurarEspacio(0);
+  doc.setFont('helvetica', 'italic');
+  doc.text('Validez de la oferta: 15 días', margenIzq, y);
+  y += 6;
 
   doc.setFont('helvetica', 'normal');
   const notaRst = '"Digital Center se encuentra inscrita en el Régimen Simple de Tributación (RST), por lo tanto, los valores aquí relacionados no causan IVA"';
@@ -1064,7 +1082,8 @@ async function generarPDF() {
     doc.setFontSize(8);
     doc.setDrawColor(200, 200, 200);
     doc.line(margenIzq, 280, margenDer, 280);
-    doc.text('dc.digitalcenter / TEL. 319 392 0654 / MEDELLIN- COLOMBIA / E-MAIL.: dc.digitalcenter7@gmail.com', margenIzq, 285);
+    const pie = 'dc.digitalcenter / TEL. 319 392 0654 / MEDELLIN- COLOMBIA / E-MAIL.: dc.digitalcenter7@gmail.com';
+    doc.text(pie, (210 - doc.getTextWidth(pie)) / 2, 285);
   }
 
   // Descargar

@@ -38,7 +38,7 @@ $datos = @{
   items = @( @{ componente = "CTP"; valor = 100000 } )
 }
 $uno = Invoke-Api "crearCotizacion" $datos $rid
-Show-Resultado "crear cotizacion, total 154336" ($uno.data.orden.precio_sugerido -eq 154336) $uno
+Show-Resultado "crear cotizacion, total 155000" ($uno.data.orden.precio_sugerido -eq 155000) $uno
 if (-not $uno.ok) { return }
 
 $dos = Invoke-Api "crearCotizacion" $datos $rid
