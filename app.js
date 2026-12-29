@@ -1,32 +1,4 @@
 // =============================================
-// COMPONENTES DE LITOGRAFÍA
-// =============================================
-const COMPONENTES = [
-  'Diseño',
-  'CTP',
-  'Papel carátula',
-  'Papel interior',
-  'Impresión litográfica',
-  'Impresión digital',
-  'Numeración',
-  'Acabado',
-  'Troquel',
-  'Troquelado',
-  'Laminado',
-  'Cortes y ref.',
-  'Sanduchado',
-  'Argollado',
-  'Levantado',
-  'Plegado',
-  'Estampado',
-  'Instalación',
-  'Fletes'
-];
-
-// Los mismos valores por defecto que DEFECTOS en apps-script/Code.gs
-const PORCENTAJES_DEFECTO = { indirectos: 12, margen: 30, retefuente: 6 };
-
-// =============================================
 // UTILIDADES
 // =============================================
 /** Todo dato que venga del servidor o del usuario pasa por aquí antes de ir a innerHTML. */
@@ -149,11 +121,13 @@ function pintarRuta() {
   const { pantalla, id } = actual;
   // Solo se reutilizan los datos de la orden al volver a ella desde el formulario.
   if (pantalla === 'inicio' || pantalla === 'dashboard') ordenActual = null;
+  if (pantalla !== 'nueva') olvidarCotizacion(); // el formulario siempre empieza limpio
   if (!claveActual()) { pedirClave(); return; }
 
   if (pantalla === 'nueva') {
+    if (!cotizacion) cotizacion = cotizacionVacia();
     activarPantalla('nueva');
-    inicializarFormulario();
+    pintarCotizacion();
   } else if (pantalla === 'detalle') {
     if (ordenActual && ordenActualId === id) {
       activarPantalla('detalle');
@@ -305,210 +279,12 @@ async function cerrarSesion() {
 }
 
 // =============================================
-// FILAS DE CONCEPTO + VALOR (cotización y gastos)
-// =============================================
-function pintarComponentes(contenedor, alCambiar) {
-  contenedor.innerHTML = '';
-  COMPONENTES.forEach(comp => {
-    const fila = document.createElement('div');
-    fila.className = 'componente-fila';
-    fila.dataset.componente = comp;
-    fila.innerHTML = `
-      <label>${escapeHtml(comp)}</label>
-      <input type="number" class="valor" placeholder="$0" min="0" />
-    `;
-    fila.querySelector('.valor').addEventListener('input', alCambiar);
-    contenedor.appendChild(fila);
-  });
-}
-
-function agregarFilaLibre(contenedor, alCambiar) {
-  const fila = document.createElement('div');
-  fila.className = 'componente-fila';
-  fila.innerHTML = `
-    <input type="text" class="nombre" placeholder="Concepto" maxlength="200" style="flex:1;text-align:left;margin-right:8px" />
-    <input type="number" class="valor" placeholder="$0" min="0" style="width:110px" />
-    <button type="button" class="btn-quitar">✕</button>
-  `;
-  fila.querySelector('.valor').addEventListener('input', alCambiar);
-  fila.querySelector('.btn-quitar').addEventListener('click', () => { fila.remove(); alCambiar(); });
-  contenedor.appendChild(fila);
-}
-
-/** Conceptos con valor, en pesos enteros igual que los guarda el servidor. */
-function leerConceptos(...contenedores) {
-  return contenedores
-    .flatMap(id => [...document.querySelectorAll(`#${id} .componente-fila`)])
-    .map(fila => {
-      const campo = fila.querySelector('.valor');
-      return {
-        componente: fila.dataset.componente || fila.querySelector('.nombre').value.trim(),
-        valor: Math.round(Number(campo.value)) || 0,
-        ilegible: campo.validity.badInput
-      };
-    })
-    .filter(c => c.valor !== 0 || c.ilegible);
-}
-
-/** Mensaje de error, o '' si todo está bien. */
-function revisarConceptos(conceptos) {
-  for (const c of conceptos) {
-    const nombre = c.componente || 'un concepto';
-    if (c.ilegible) return `El valor de ${nombre} no es un número. Escríbelo sin puntos ni comas.`;
-    if (c.valor < 0) return `El valor de ${nombre} no puede ser negativo.`;
-    if (!c.componente) return `Escribe el nombre del concepto de ${formatPesos(c.valor)}, o quítalo.`;
-  }
-  return '';
-}
-
-const soloDatos = conceptos => conceptos.map(({ componente, valor }) => ({ componente, valor }));
-
-/** Devuelve todos los campos de una pantalla a su valor inicial del HTML. */
-function resetearCampos(idPantalla) {
-  document.querySelectorAll(`#${idPantalla} input`).forEach(campo => {
-    if (campo.type === 'checkbox') campo.checked = campo.defaultChecked;
-    else campo.value = campo.defaultValue;
-  });
-}
-
-// =============================================
-// PANTALLA: NUEVA COTIZACIÓN
-// =============================================
-let cotizacionTocada = false; // hay algo escrito sin guardar
-
-function inicializarFormulario() {
-  document.getElementById('pantalla-nueva').oninput = () => { cotizacionTocada = true; };
-  document.getElementById('otros-lista').innerHTML = '';
-  document.getElementById('campos-extra-pdf').innerHTML = '';
-  pintarComponentes(document.getElementById('componentes-lista'), calcularTotal);
-  resetearCampos('pantalla-nueva');
-  calcularTotal();
-  cotizacionTocada = false;
-}
-
-function agregarOtro() {
-  agregarFilaLibre(document.getElementById('otros-lista'), calcularTotal);
-}
-
-function agregarCampoPDF() {
-  const fila = document.createElement('div');
-  fila.className = 'componente-fila';
-  fila.innerHTML = `
-    <input type="text" placeholder="Nombre del campo" maxlength="100" style="flex:1;text-align:left;margin-right:8px" />
-    <input type="text" placeholder="Valor" maxlength="300" style="flex:1;text-align:left;margin-right:8px" />
-    <button type="button" class="btn-quitar">✕</button>
-  `;
-  fila.querySelector('.btn-quitar').addEventListener('click', () => fila.remove());
-  document.getElementById('campos-extra-pdf').appendChild(fila);
-}
-
-function recopilarCamposPDF() {
-  const texto = id => document.getElementById(id).value.trim();
-  const campos = {
-    trabajo: texto('pdf-trabajo'),
-    tamano: texto('pdf-tamano'),
-    tintaInterna: texto('pdf-tinta-interna'),
-    tintaCaratula: texto('pdf-tinta-caratula'),
-    papelCaratula: texto('pdf-papel-caratula'),
-    papelInterior: texto('pdf-papel-interior'),
-    acabado: texto('pdf-acabado'),
-    pago: texto('pdf-pago'),
-    extras: []
-  };
-  document.querySelectorAll('#campos-extra-pdf .componente-fila').forEach(fila => {
-    const [nombre, valor] = [...fila.querySelectorAll('input')].map(i => i.value.trim());
-    if (nombre && valor) campos.extras.push({ nombre, valor });
-  });
-  return campos;
-}
-
-/** Número de un campo; vacío = valor por defecto. El 0 es un valor válido. */
-function leerNumero(id, defecto) {
-  const valor = document.getElementById(id).value;
-  return valor === '' ? defecto : Number(valor);
-}
-
-/** Lo que afecta el precio. Lo usan la vista previa y el guardado, para que siempre coincidan. */
-function leerDatosPrecio() {
-  return {
-    items: leerConceptos('componentes-lista', 'otros-lista'),
-    cantidad: leerNumero('cantidad', 1),
-    pctIndirectos: leerNumero('pct-indirectos', PORCENTAJES_DEFECTO.indirectos),
-    pctMargen: leerNumero('pct-margen', PORCENTAJES_DEFECTO.margen),
-    aplicaRete: document.getElementById('aplica-rete').checked,
-    pctRete: leerNumero('pct-rete', PORCENTAJES_DEFECTO.retefuente)
-  };
-}
-
-function calcularTotal() {
-  const d = leerDatosPrecio();
-  const base = d.items.reduce((suma, i) => suma + i.valor, 0);
-  const precio = calcularPrecio(base, d.pctIndirectos, d.pctMargen, d.aplicaRete, d.pctRete);
-
-  document.getElementById('fila-rete').style.display = d.aplicaRete ? 'flex' : 'none';
-  document.getElementById('fila-res-rete').style.display = d.aplicaRete ? 'flex' : 'none';
-
-  document.getElementById('res-costo-base').textContent = formatPesos(precio.costo_base);
-  document.getElementById('res-indirectos').textContent = `+${formatPesos(precio.indirectos)}`;
-  document.getElementById('res-margen').textContent = `+${formatPesos(precio.margen)}`;
-  document.getElementById('res-rete').textContent = `+${formatPesos(precio.retefuente)}`;
-  document.getElementById('res-total').textContent = formatPesos(precio.total);
-  document.getElementById('res-unitario').textContent = formatPesos(d.cantidad > 0 ? precio.total / d.cantidad : 0);
-}
-
-function revisarNumeros(ids) {
-  for (const [id, nombre, min, max] of ids) {
-    const campo = document.getElementById(id);
-    if (campo.validity.badInput) return `${nombre} no es un número válido.`;
-    if (campo.value !== '' && (Number(campo.value) < min || Number(campo.value) > max)) {
-      return `${nombre} debe estar entre ${min} y ${max}.`;
-    }
-  }
-  return '';
-}
-
-async function guardarCotizacion() {
-  const cliente = document.getElementById('cliente').value.trim();
-  if (!cliente) { mostrarMensaje('Falta un dato', 'Escriba el nombre del cliente.'); return; }
-
-  const d = leerDatosPrecio();
-  const problema = revisarConceptos(d.items) || revisarNumeros([
-    ['cantidad', 'La cantidad', 1, 10000000],
-    ['pct-indirectos', 'El porcentaje de indirectos', 0, 1000],
-    ['pct-margen', 'El margen', 0, 1000],
-    ...(d.aplicaRete ? [['pct-rete', 'La retefuente', 0, 100]] : [])
-  ]);
-  if (problema) { mostrarMensaje('Revise la cotización', problema); return; }
-
-  const resultado = await guardar('crearCotizacion', {
-    orden: {
-      cliente,
-      descripcion: document.getElementById('descripcion').value.trim(),
-      fecha_entrega: document.getElementById('fecha-entrega').value || null,
-      cantidad: d.cantidad,
-      porcentaje_indirectos: d.pctIndirectos,
-      porcentaje_margen: d.pctMargen,
-      aplica_retefuente: d.aplicaRete,
-      porcentaje_retefuente: d.aplicaRete ? d.pctRete : null,
-      campos_pdf: recopilarCamposPDF()
-    },
-    items: soloDatos(d.items)
-  }, 'Guardando cotización…');
-  if (!resultado) return;
-
-  cotizacionTocada = false;
-  const { orden } = resultado.data;
-  if (orden) navegar('detalle', orden.id, { reemplazar: true });
-  else irAInicio();
-  avisarGuardado(resultado, 'Cotización guardada. Ya la puede enviar.');
-}
-
-// =============================================
 // PANTALLA: LISTA DE ÓRDENES
 // =============================================
 function cargarOrdenes() {
   const contenedor = document.getElementById('lista-ordenes');
   cargarEn(contenedor, () => leerApi('listarOrdenes'), ordenes => {
+    clientesConocidos = [...new Set(ordenes.map(o => o.cliente))];
     if (ordenes.length === 0) {
       contenedor.innerHTML = '<p class="cargando">No hay órdenes aún. ¡Cree la primera!</p>';
       return;

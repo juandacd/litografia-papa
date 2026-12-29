@@ -51,88 +51,27 @@
       </div>
     </div>
     <div class="contenido">
-      <button class="btn" onclick="navegar('nueva')">+ Nueva Cotización</button>
+      <button class="btn" onclick="abrirCotizacion()">+ Nueva Cotización</button>
       <button class="btn claro" onclick="navegar('dashboard')">📊 Cuadro de Control</button>
       <div id="lista-ordenes" class="lista"></div>
       <button class="btn texto" onclick="cerrarSesion()">🔒 Cerrar sesión</button>
     </div>
   </div>
 
-  <!-- PANTALLA 2: NUEVA COTIZACIÓN -->
+  <!-- PANTALLA: NUEVA COTIZACIÓN (la pinta cotizacion.js) -->
   <div id="pantalla-nueva" class="pantalla">
     <div class="header">
       <button class="btn-volver" onclick="volver()">← Volver</button>
-      <h2>Nueva Cotización</h2>
+      <h1>Nueva cotización</h1>
     </div>
-
-    <div class="contenido">
-      <label>Cliente</label>
-      <input type="text" id="cliente" maxlength="200" placeholder="Nombre del cliente" />
-
-      <label>Descripción del pedido</label>
-      <input type="text" id="descripcion" maxlength="1000" placeholder="Ej: 1000 volantes carta" />
-
-      <label>Cantidad (unidades)</label>
-      <input type="number" id="cantidad" placeholder="Ej: 1000" min="1" oninput="calcularTotal()" />
-
-      <label>Fecha de entrega</label>
-      <input type="date" id="fecha-entrega" />
-
-      <h3>💰 Costos por componente</h3>
-      <div id="componentes-lista">
-        <!-- Se genera con JavaScript -->
-      </div>
-
-      <h3>📄 Datos para el PDF</h3>
-      <div id="campos-pdf-lista">
-        <div class="componente-fila"><label>Trabajo</label><input type="text" id="pdf-trabajo" maxlength="300" placeholder="Ej: Cuaderno 80 hojas" /></div>
-        <div class="componente-fila"><label>Tamaño</label><input type="text" id="pdf-tamano" maxlength="300" placeholder="Ej: 22 x 17 cms" /></div>
-        <div class="componente-fila"><label>Tinta interna</label><input type="text" id="pdf-tinta-interna" maxlength="300" placeholder="Ej: 1x1" /></div>
-        <div class="componente-fila"><label>Tinta carátula</label><input type="text" id="pdf-tinta-caratula" maxlength="300" placeholder="Ej: A todo color" /></div>
-        <div class="componente-fila"><label>Papel carátula</label><input type="text" id="pdf-papel-caratula" maxlength="300" placeholder="Ej: Propalcote 150 grs" /></div>
-        <div class="componente-fila"><label>Papel interior</label><input type="text" id="pdf-papel-interior" maxlength="300" placeholder="Ej: Bond 75 grs" /></div>
-        <div class="componente-fila"><label>Acabado</label><input type="text" id="pdf-acabado" maxlength="300" placeholder="Ej: Laminado mate, argollado" /></div>
-        <div class="componente-fila"><label>Forma de pago</label><input type="text" id="pdf-pago" maxlength="300" placeholder="Ej: 50% al contratar, 50% entrega" value="50% al contratar y 50% contra entrega." /></div>
-      </div>
-      <div id="campos-extra-pdf"></div>
-      <button type="button" class="btn-principal" style="background:#718096;font-size:15px;padding:12px;margin-bottom:8px" onclick="agregarCampoPDF()">
-        + Añadir otro campo al PDF
+    <div id="cotizacion-contenido" class="contenido"></div>
+    <div class="barra-total">
+      <button class="ver-cuenta" onclick="verCuenta()">
+        <span class="chico suave">Total · ver cuenta</span>
+        <b id="cot-total"></b>
+        <span class="chico" id="cot-unitario"></span>
       </button>
-
-      <h3>➕ Otros conceptos</h3>
-      <div id="otros-lista"></div>
-      <button type="button" class="btn-principal" style="background:#718096;font-size:15px;padding:12px;margin-bottom:8px" onclick="agregarOtro()">
-        + Añadir otro concepto
-      </button>
-
-      <h3>⚙️ Porcentajes</h3>
-      <div class="fila-porcentaje">
-        <label>Costos indirectos (%)</label>
-        <input type="number" id="pct-indirectos" value="12" min="0" max="100" oninput="calcularTotal()" />
-      </div>
-      <div class="fila-porcentaje">
-        <label>Margen de ganancia (%)</label>
-        <input type="number" id="pct-margen" value="30" min="0" max="100" oninput="calcularTotal()" />
-      </div>
-      <div class="fila-porcentaje">
-        <label>Aplicar Retefuente</label>
-        <input type="checkbox" id="aplica-rete" oninput="calcularTotal()" />
-      </div>
-      <div class="fila-porcentaje" id="fila-rete" style="display:none">
-        <label>Retefuente (%)</label>
-        <input type="number" id="pct-rete" value="6" min="0" max="100" oninput="calcularTotal()" />
-      </div>
-
-      <div class="resumen-cotizacion">
-        <div class="fila-resumen"><span>Costo base:</span><span id="res-costo-base">$0</span></div>
-        <div class="fila-resumen"><span>+ Indirectos:</span><span id="res-indirectos">$0</span></div>
-        <div class="fila-resumen"><span>+ Margen:</span><span id="res-margen">$0</span></div>
-        <div class="fila-resumen" id="fila-res-rete" style="display:none"><span>+ Retefuente:</span><span id="res-rete">$0</span></div>
-        <div class="fila-resumen total"><span>VALOR UNITARIO:</span><span id="res-unitario">$0</span></div>
-        <div class="fila-resumen total" style="font-size:22px;color:#1a365d;background:#bee3f8;padding:12px;border-radius:8px;margin-top:8px"><span>VALOR TOTAL:</span><span id="res-total">$0</span></div>
-      </div>
-
-      <button class="btn-principal" onclick="guardarCotizacion()">💾 Guardar Cotización</button>
+      <button class="btn verde" onclick="guardarCotizacion()">Guardar</button>
     </div>
   </div>
 
@@ -161,6 +100,7 @@
   <script src="config.js"></script>
   <script src="api.js"></script>
   <script src="navegacion.js"></script>
+  <script src="cotizacion.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
