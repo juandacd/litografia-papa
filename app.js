@@ -373,6 +373,8 @@ function pintarDetalle() {
       </div>
     </div>
 
+    ${cerrada || aprobada ? '' : `<button class="btn verde" onclick="aprobarOrden('aprobada')">✅ El cliente aprobó</button>`}
+
     <div class="tarjeta">
       <p class="suave">${falta <= 0 ? '✅ Pagada completa' : totales.abonado > 0 || cerrada ? 'Falta por cobrar' : 'Precio a cobrar'}</p>
       <p class="cifra">${formatPesos(falta > 0 ? falta : precio)}</p>
@@ -463,6 +465,8 @@ function abrirMasOpciones() {
     <p class="suave">${escapeHtml(orden.numero_orden)} · ${escapeHtml(orden.cliente)}</p>
     ${cerrada ? '' : '<button class="btn claro" onclick="cerrarOrden()">🏁 Cerrar la orden</button>'}
     ${conBotonDeAbono ? '' : '<button class="btn claro" onclick="abrirAbono()">💵 Registrar otro abono</button>'}
+    ${!cerrada && orden.estado_aprobacion === 'aprobada'
+      ? `<button class="btn claro" onclick="aprobarOrden('pendiente')">↩️ El cliente todavía no aprueba</button>` : ''}
     <button class="btn claro peligro" onclick="borrarOrden()">🗑️ Borrar la orden</button>
     <button class="btn texto" onclick="cerrarHoja()">Cancelar</button>
   `);
@@ -589,8 +593,18 @@ async function guardarGastos() {
 }
 
 // =============================================
-// CERRAR Y BORRAR LA ORDEN
+// APROBAR, CERRAR Y BORRAR LA ORDEN
 // =============================================
+/** Desde el detalle. La respuesta ya trae la orden, así que no hay que volver a pedirla. */
+async function aprobarOrden(nuevoEstado) {
+  const resultado = await guardar('cambiarAprobacion', { id: ordenActualId, estado_aprobacion: nuevoEstado });
+  if (!resultado) return;
+  if (hojas.length) await moverHistorial(-hojas.length);
+  ordenActual.orden = { ...ordenActual.orden, ...resultado.data.orden };
+  pintarDetalle();
+  avisar(nuevoEstado === 'aprobada' ? 'La orden quedó aprobada.' : 'La orden quedó pendiente de aprobación.');
+}
+
 async function cerrarOrden() {
   const { orden, totales } = ordenActual;
   // Mismo criterio que accionCerrarOrden_ en el servidor.
