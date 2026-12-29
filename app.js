@@ -1,11 +1,4 @@
 // =============================================
-// CONFIGURACIÓN SUPABASE
-// =============================================
-const SUPABASE_URL = 'https://iswemyldthxvdngzpskt.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_eRt5tBUER-2ZcV_mvAuftA_34Z1jrWF';
-const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-
-// =============================================
 // COMPONENTES DE LITOGRAFÍA
 // =============================================
 const COMPONENTES = [
@@ -30,334 +23,552 @@ const COMPONENTES = [
   'Fletes'
 ];
 
-// =============================================
-// NAVEGACIÓN
-// =============================================
-let ordenActualId = null;
+// Los mismos valores por defecto que DEFECTOS en apps-script/Code.gs
+const PORCENTAJES_DEFECTO = { indirectos: 12, margen: 30, retefuente: 6 };
 
-function mostrarPantalla(id) {
+// =============================================
+// UTILIDADES
+// =============================================
+/** Todo dato que venga del servidor o del usuario pasa por aquí antes de ir a innerHTML. */
+function escapeHtml(valor) {
+  return String(valor ?? '').replace(/[&<>"']/g, c => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function formatPesos(valor) {
+  return new Intl.NumberFormat('es-CO', {
+    style: 'currency',
+    currency: 'COP',
+    minimumFractionDigits: 0
+  }).format(valor || 0);
+}
+
+/** Date -> 'AAAA-MM-DD' en hora local (toISOString daría la fecha en UTC). */
+function fechaLocalISO(fecha) {
+  const mes = String(fecha.getMonth() + 1).padStart(2, '0');
+  const dia = String(fecha.getDate()).padStart(2, '0');
+  return `${fecha.getFullYear()}-${mes}-${dia}`;
+}
+
+/** 'AAAA-MM-DD' -> Date a medianoche local (new Date(texto) la leería en UTC). */
+function parseFechaLocal(texto) {
+  const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto || '');
+  return partes ? new Date(+partes[1], partes[2] - 1, +partes[3]) : null;
+}
+
+function formatFecha(texto) {
+  const fecha = parseFechaLocal(texto);
+  return fecha
+    ? fecha.toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })
+    : (texto || '');
+}
+
+/**
+ * Copia EXACTA de calcularPrecio_ en apps-script/Code.gs. El precio que vale
+ * es el del servidor; esta es la vista previa. Si cambia una, cambia la otra.
+ */
+function calcularPrecio(costoBase, pctInd, pctMar, aplicaRete, pctRete) {
+  const base = Math.round(costoBase || 0);
+  const indirectos = Math.round(base * (pctInd || 0) / 100);
+  const margen = Math.round((base + indirectos) * (pctMar || 0) / 100);
+  const subtotal = base + indirectos + margen;
+  const retefuente = aplicaRete ? Math.round(subtotal * (pctRete || 0) / 100) : 0;
+  return { costo_base: base, indirectos, margen, subtotal, retefuente, total: subtotal + retefuente };
+}
+
+// =============================================
+// NAVEGACIÓN Y ESTADO
+// =============================================
+let ordenActualId = null; // orden abierta
+let ordenActual = null;   // sus datos (respuesta de obtenerOrden), o null si no están cargados
+let ordenesDashboard = [];
+
+// Cambia con cada navegación: una respuesta que llega cuando el usuario ya
+// está en otra pantalla se descarta.
+let vista = 0;
+
+function activarPantalla(id) {
+  vista++;
   document.querySelectorAll('.pantalla').forEach(p => p.classList.remove('activa'));
   document.getElementById(id).classList.add('activa');
+  window.scrollTo(0, 0);
+}
 
+function mostrarPantalla(id) {
+  activarPantalla(id);
   if (id === 'pantalla-inicio') cargarOrdenes();
   if (id === 'pantalla-nueva-orden') inicializarFormulario();
   if (id === 'pantalla-dashboard') cargarDashboard();
 }
 
 function volverADetalle() {
-  if (ordenActualId) cargarDetalle(ordenActualId);
-  mostrarPantalla('pantalla-detalle');
+  if (ordenActual) {
+    activarPantalla('pantalla-detalle');
+    pintarDetalle();
+  } else {
+    cargarDetalle(ordenActualId);
+  }
+}
+
+/**
+ * Pide datos y los pinta en el contenedor. Mientras tanto muestra "Cargando…"
+ * en lugar de lo que hubiera antes; si falla, el error y un botón para reintentar.
+ */
+async function cargarEn(contenedor, pedir, pintar) {
+  const miVista = vista;
+  contenedor.innerHTML = '<p class="cargando"><span class="girador"></span> Cargando…</p>';
+  try {
+    const datos = await pedir();
+    if (miVista === vista) pintar(datos);
+  } catch (e) {
+    if (miVista !== vista) return;
+    console.error(e);
+    contenedor.innerHTML = `
+      <p class="cargando">⚠️ No se pudo cargar.<br>${escapeHtml(e.message)}</p>
+      <button class="btn-principal">🔄 Reintentar</button>
+    `;
+    contenedor.querySelector('button').onclick = () => cargarEn(contenedor, pedir, pintar);
+  }
+}
+
+// =============================================
+// GUARDAR: BLOQUEO DE PANTALLA Y ERRORES
+// =============================================
+let ocupado = false;
+
+function marcarOcupado(valor, texto = '') {
+  ocupado = valor;
+  document.getElementById('app').inert = valor; // desactiva todos los botones y campos
+  document.getElementById('ocupado-texto').textContent = texto;
+  document.getElementById('ocupado').classList.toggle('activo', valor);
+}
+
+window.addEventListener('beforeunload', e => { if (ocupado) e.preventDefault(); });
+
+/**
+ * Ejecuta una escritura con la pantalla bloqueada. Devuelve la respuesta, o
+ * null si falló (el error ya se mostró y el formulario queda como estaba).
+ */
+async function guardar(accion, datos, texto = 'Guardando…') {
+  if (ocupado) return null;
+  let resultado = null;
+  let error = null;
+  marcarOcupado(true, texto);
+  try {
+    resultado = await escribirApi(accion, datos);
+  } catch (e) {
+    error = e;
+  } finally {
+    marcarOcupado(false);
+  }
+  if (error) {
+    console.error(error);
+    // Con la clave rechazada ya se está mostrando la pantalla de la clave.
+    if (error.codigo !== 'CANCELADO' && error.codigo !== 'CLAVE_INVALIDA') alert('❌ ' + error.message);
+    return null;
+  }
+  return resultado;
+}
+
+function avisarGuardado(resultado, mensaje) {
+  alert(resultado.yaEstaba
+    ? '✅ Ya había quedado guardado en el intento anterior. No se duplicó.'
+    : mensaje);
+}
+
+// =============================================
+// PANTALLA: CLAVE DE ACCESO
+// =============================================
+let pantallaAntesDeClave = null;
+
+function pedirClave(mensaje = '') {
+  const activa = document.querySelector('.pantalla.activa');
+  if (activa && activa.id !== 'pantalla-clave') pantallaAntesDeClave = activa.id;
+  document.getElementById('clave').value = '';
+  document.getElementById('clave-error').textContent = mensaje;
+  activarPantalla('pantalla-clave');
+}
+
+alRechazarClave = () => {
+  borrarClave();
+  pedirClave('La clave guardada ya no es válida. Escríbela de nuevo.');
+};
+
+async function entrar(evento) {
+  evento.preventDefault();
+  if (ocupado) return;
+  const campo = document.getElementById('clave');
+  const error = document.getElementById('clave-error');
+  const clave = campo.value.trim();
+  if (!clave) { error.textContent = 'Escribe la clave de acceso.'; return; }
+
+  error.textContent = '';
+  marcarOcupado(true, 'Verificando la clave…');
+  try {
+    await probarClave(clave);
+    guardarClave(clave);
+  } catch (e) {
+    error.textContent = e.codigo === 'CLAVE_INVALIDA' ? 'Clave incorrecta. Inténtalo de nuevo.' : e.message;
+    return;
+  } finally {
+    marcarOcupado(false);
+  }
+
+  campo.value = '';
+  const destino = pantallaAntesDeClave;
+  pantallaAntesDeClave = null;
+  // Si estaba llenando un formulario, vuelve a él sin perder lo escrito.
+  if (destino === 'pantalla-nueva-orden' || (ordenActual && ['pantalla-gastos', 'pantalla-abonos'].includes(destino))) activarPantalla(destino);
+  else if (['pantalla-detalle', 'pantalla-abonos'].includes(destino) && ordenActualId) cargarDetalle(ordenActualId);
+  else mostrarPantalla(destino === 'pantalla-dashboard' ? destino : 'pantalla-inicio');
+}
+
+function cerrarSesion() {
+  if (!confirm('¿Cerrar sesión en este dispositivo?\n\nPara volver a entrar tendrás que escribir la clave de acceso.')) return;
+  borrarClave();
+  location.reload(); // borra también los datos que estaban en pantalla
+}
+
+// =============================================
+// FILAS DE CONCEPTO + VALOR (cotización y gastos)
+// =============================================
+function pintarComponentes(contenedor, alCambiar) {
+  contenedor.innerHTML = '';
+  COMPONENTES.forEach(comp => {
+    const fila = document.createElement('div');
+    fila.className = 'componente-fila';
+    fila.dataset.componente = comp;
+    fila.innerHTML = `
+      <label>${escapeHtml(comp)}</label>
+      <input type="number" class="valor" placeholder="$0" min="0" />
+    `;
+    fila.querySelector('.valor').addEventListener('input', alCambiar);
+    contenedor.appendChild(fila);
+  });
+}
+
+function agregarFilaLibre(contenedor, alCambiar) {
+  const fila = document.createElement('div');
+  fila.className = 'componente-fila';
+  fila.innerHTML = `
+    <input type="text" class="nombre" placeholder="Concepto" maxlength="200" style="flex:1;text-align:left;margin-right:8px" />
+    <input type="number" class="valor" placeholder="$0" min="0" style="width:110px" />
+    <button type="button" class="btn-quitar">✕</button>
+  `;
+  fila.querySelector('.valor').addEventListener('input', alCambiar);
+  fila.querySelector('.btn-quitar').addEventListener('click', () => { fila.remove(); alCambiar(); });
+  contenedor.appendChild(fila);
+}
+
+/** Conceptos con valor, en pesos enteros igual que los guarda el servidor. */
+function leerConceptos(...contenedores) {
+  return contenedores
+    .flatMap(id => [...document.querySelectorAll(`#${id} .componente-fila`)])
+    .map(fila => {
+      const campo = fila.querySelector('.valor');
+      return {
+        componente: fila.dataset.componente || fila.querySelector('.nombre').value.trim(),
+        valor: Math.round(Number(campo.value)) || 0,
+        ilegible: campo.validity.badInput
+      };
+    })
+    .filter(c => c.valor !== 0 || c.ilegible);
+}
+
+/** Mensaje de error, o '' si todo está bien. */
+function revisarConceptos(conceptos) {
+  for (const c of conceptos) {
+    const nombre = c.componente || 'un concepto';
+    if (c.ilegible) return `El valor de ${nombre} no es un número. Escríbelo sin puntos ni comas.`;
+    if (c.valor < 0) return `El valor de ${nombre} no puede ser negativo.`;
+    if (!c.componente) return `Escribe el nombre del concepto de ${formatPesos(c.valor)}, o quítalo.`;
+  }
+  return '';
+}
+
+const soloDatos = conceptos => conceptos.map(({ componente, valor }) => ({ componente, valor }));
+
+/** Devuelve todos los campos de una pantalla a su valor inicial del HTML. */
+function resetearCampos(idPantalla) {
+  document.querySelectorAll(`#${idPantalla} input`).forEach(campo => {
+    if (campo.type === 'checkbox') campo.checked = campo.defaultChecked;
+    else campo.value = campo.defaultValue;
+  });
 }
 
 // =============================================
 // PANTALLA: NUEVA COTIZACIÓN
 // =============================================
 function inicializarFormulario() {
-  const contenedor = document.getElementById('componentes-lista');
-  contenedor.innerHTML = '';
-
-  COMPONENTES.forEach(comp => {
-    const fila = document.createElement('div');
-    fila.className = 'componente-fila';
-    fila.innerHTML = `
-      <label>${comp}</label>
-      <input type="number" id="comp-${comp}" placeholder="$0" min="0" onchange="calcularTotal()" />
-    `;
-    contenedor.appendChild(fila);
-  });
-
-  // Mostrar/ocultar retefuente
-  document.getElementById('aplica-rete').addEventListener('change', function () {
-    document.getElementById('fila-rete').style.display = this.checked ? 'flex' : 'none';
-    document.getElementById('fila-res-rete').style.display = this.checked ? 'flex' : 'none';
-    calcularTotal();
-  });
-
+  document.getElementById('otros-lista').innerHTML = '';
+  document.getElementById('campos-extra-pdf').innerHTML = '';
+  pintarComponentes(document.getElementById('componentes-lista'), calcularTotal);
+  resetearCampos('pantalla-nueva-orden');
   calcularTotal();
 }
 
-let contadorOtros = 0;
-
 function agregarOtro() {
-  contadorOtros++;
-  const contenedor = document.getElementById('otros-lista');
-  const fila = document.createElement('div');
-  fila.className = 'componente-fila';
-  fila.id = `otro-fila-${contadorOtros}`;
-  fila.innerHTML = `
-    <input type="text" placeholder="Concepto" 
-      style="flex:1;padding:10px;border:2px solid #e2e8f0;border-radius:8px;font-size:15px;margin-right:8px" />
-    <input type="number" placeholder="$0" min="0" 
-      class="otro-valor"
-      style="width:110px;padding:10px;border:2px solid #e2e8f0;border-radius:8px;font-size:15px;text-align:right"
-      onchange="calcularTotal()" />
-    <button onclick="eliminarOtro(${contadorOtros})" 
-      style="background:none;border:none;color:#e53e3e;font-size:20px;cursor:pointer;margin-left:8px">✕</button>
-  `;
-  contenedor.appendChild(fila);
+  agregarFilaLibre(document.getElementById('otros-lista'), calcularTotal);
 }
-
-function eliminarOtro(id) {
-  const fila = document.getElementById(`otro-fila-${id}`);
-  if (fila) { fila.remove(); calcularTotal(); }
-}
-
-let contadorCamposPDF = 0;
 
 function agregarCampoPDF() {
-  contadorCamposPDF++;
-  const contenedor = document.getElementById('campos-extra-pdf');
   const fila = document.createElement('div');
   fila.className = 'componente-fila';
-  fila.id = `campo-pdf-${contadorCamposPDF}`;
   fila.innerHTML = `
-    <input type="text" placeholder="Nombre del campo" 
-      style="flex:1;padding:10px;border:2px solid #e2e8f0;border-radius:8px;font-size:15px;margin-right:8px" />
-    <input type="text" placeholder="Valor" 
-      style="flex:1;padding:10px;border:2px solid #e2e8f0;border-radius:8px;font-size:15px;margin-right:8px" />
-    <button onclick="document.getElementById('campo-pdf-${contadorCamposPDF}').remove()" 
-      style="background:none;border:none;color:#e53e3e;font-size:20px;cursor:pointer">✕</button>
+    <input type="text" placeholder="Nombre del campo" maxlength="100" style="flex:1;text-align:left;margin-right:8px" />
+    <input type="text" placeholder="Valor" maxlength="300" style="flex:1;text-align:left;margin-right:8px" />
+    <button type="button" class="btn-quitar">✕</button>
   `;
-  contenedor.appendChild(fila);
+  fila.querySelector('.btn-quitar').addEventListener('click', () => fila.remove());
+  document.getElementById('campos-extra-pdf').appendChild(fila);
 }
 
 function recopilarCamposPDF() {
+  const texto = id => document.getElementById(id).value.trim();
   const campos = {
-    trabajo: document.getElementById('pdf-trabajo')?.value.trim() || '',
-    tamano: document.getElementById('pdf-tamano')?.value.trim() || '',
-    tintaInterna: document.getElementById('pdf-tinta-interna')?.value.trim() || '',
-    tintaCaratula: document.getElementById('pdf-tinta-caratula')?.value.trim() || '',
-    papelCaratula: document.getElementById('pdf-papel-caratula')?.value.trim() || '',
-    papelInterior: document.getElementById('pdf-papel-interior')?.value.trim() || '',
-    acabado: document.getElementById('pdf-acabado')?.value.trim() || '',
-    pago: document.getElementById('pdf-pago')?.value.trim() || '',
+    trabajo: texto('pdf-trabajo'),
+    tamano: texto('pdf-tamano'),
+    tintaInterna: texto('pdf-tinta-interna'),
+    tintaCaratula: texto('pdf-tinta-caratula'),
+    papelCaratula: texto('pdf-papel-caratula'),
+    papelInterior: texto('pdf-papel-interior'),
+    acabado: texto('pdf-acabado'),
+    pago: texto('pdf-pago'),
     extras: []
   };
-
   document.querySelectorAll('#campos-extra-pdf .componente-fila').forEach(fila => {
-    const inputs = fila.querySelectorAll('input');
-    const nombre = inputs[0]?.value.trim();
-    const valor = inputs[1]?.value.trim();
+    const [nombre, valor] = [...fila.querySelectorAll('input')].map(i => i.value.trim());
     if (nombre && valor) campos.extras.push({ nombre, valor });
   });
-
   return campos;
 }
 
+/** Número de un campo; vacío = valor por defecto. El 0 es un valor válido. */
+function leerNumero(id, defecto) {
+  const valor = document.getElementById(id).value;
+  return valor === '' ? defecto : Number(valor);
+}
+
+/** Lo que afecta el precio. Lo usan la vista previa y el guardado, para que siempre coincidan. */
+function leerDatosPrecio() {
+  return {
+    items: leerConceptos('componentes-lista', 'otros-lista'),
+    cantidad: leerNumero('cantidad', 1),
+    pctIndirectos: leerNumero('pct-indirectos', PORCENTAJES_DEFECTO.indirectos),
+    pctMargen: leerNumero('pct-margen', PORCENTAJES_DEFECTO.margen),
+    aplicaRete: document.getElementById('aplica-rete').checked,
+    pctRete: leerNumero('pct-rete', PORCENTAJES_DEFECTO.retefuente)
+  };
+}
+
 function calcularTotal() {
-  let costoBase = 0;
-  COMPONENTES.forEach(comp => {
-    const input = document.getElementById(`comp-${comp}`);
-    if (input) costoBase += parseFloat(input.value) || 0;
-  });
+  const d = leerDatosPrecio();
+  const base = d.items.reduce((suma, i) => suma + i.valor, 0);
+  const precio = calcularPrecio(base, d.pctIndirectos, d.pctMargen, d.aplicaRete, d.pctRete);
 
-  // Sumar otros conceptos
-  document.querySelectorAll('.otro-valor').forEach(input => {
-    costoBase += parseFloat(input.value) || 0;
-  });
+  document.getElementById('fila-rete').style.display = d.aplicaRete ? 'flex' : 'none';
+  document.getElementById('fila-res-rete').style.display = d.aplicaRete ? 'flex' : 'none';
 
-  const cantidad = parseFloat(document.getElementById('cantidad')?.value) || 1;
-  const pctIndirectos = parseFloat(document.getElementById('pct-indirectos').value) / 100 || 0;
-  const pctMargen = parseFloat(document.getElementById('pct-margen').value) / 100 || 0;
-  const aplicaRete = document.getElementById('aplica-rete').checked;
-  const pctRete = parseFloat(document.getElementById('pct-rete').value) / 100 || 0;
+  document.getElementById('res-costo-base').textContent = formatPesos(precio.costo_base);
+  document.getElementById('res-indirectos').textContent = `+${formatPesos(precio.indirectos)}`;
+  document.getElementById('res-margen').textContent = `+${formatPesos(precio.margen)}`;
+  document.getElementById('res-rete').textContent = `+${formatPesos(precio.retefuente)}`;
+  document.getElementById('res-total').textContent = formatPesos(precio.total);
+  document.getElementById('res-unitario').textContent = formatPesos(d.cantidad > 0 ? precio.total / d.cantidad : 0);
+}
 
-  const indirectos = costoBase * pctIndirectos;
-  const subtotal1 = costoBase + indirectos;
-  const margen = subtotal1 * pctMargen;
-  const subtotal2 = subtotal1 + margen;
-  const rete = aplicaRete ? subtotal2 * pctRete : 0;
-  const total = subtotal2 + rete;
-
-  document.getElementById('res-costo-base').textContent = formatPesos(costoBase);
-  document.getElementById('res-indirectos').textContent = `+${formatPesos(indirectos)}`;
-  document.getElementById('res-margen').textContent = `+${formatPesos(margen)}`;
-  document.getElementById('res-rete').textContent = `+${formatPesos(rete)}`;
-  document.getElementById('res-total').textContent = formatPesos(total);
-  const unitario = cantidad > 0 ? total / cantidad : 0;
-  document.getElementById('res-unitario').textContent = formatPesos(unitario);
+function revisarNumeros(ids) {
+  for (const [id, nombre, min, max] of ids) {
+    const campo = document.getElementById(id);
+    if (campo.validity.badInput) return `${nombre} no es un número válido.`;
+    if (campo.value !== '' && (Number(campo.value) < min || Number(campo.value) > max)) {
+      return `${nombre} debe estar entre ${min} y ${max}.`;
+    }
+  }
+  return '';
 }
 
 async function guardarCotizacion() {
   const cliente = document.getElementById('cliente').value.trim();
   if (!cliente) { alert('Por favor escribe el nombre del cliente'); return; }
 
-  const numeroOrden = generarNumeroOrden();
+  const d = leerDatosPrecio();
+  const problema = revisarConceptos(d.items) || revisarNumeros([
+    ['cantidad', 'La cantidad', 1, 10000000],
+    ['pct-indirectos', 'El porcentaje de indirectos', 0, 1000],
+    ['pct-margen', 'El margen', 0, 1000],
+    ...(d.aplicaRete ? [['pct-rete', 'La retefuente', 0, 100]] : [])
+  ]);
+  if (problema) { alert(problema); return; }
 
-  let costoBase = 0;
-  const items = [];
-  COMPONENTES.forEach(comp => {
-    const input = document.getElementById(`comp-${comp}`);
-    const valor = parseFloat(input?.value) || 0;
-    if (valor > 0) {
-      items.push({ componente: comp, valor });
-      costoBase += valor;
-    }
-  });
+  const resultado = await guardar('crearCotizacion', {
+    orden: {
+      cliente,
+      descripcion: document.getElementById('descripcion').value.trim(),
+      fecha_entrega: document.getElementById('fecha-entrega').value || null,
+      cantidad: d.cantidad,
+      porcentaje_indirectos: d.pctIndirectos,
+      porcentaje_margen: d.pctMargen,
+      aplica_retefuente: d.aplicaRete,
+      porcentaje_retefuente: d.aplicaRete ? d.pctRete : null,
+      campos_pdf: recopilarCamposPDF()
+    },
+    items: soloDatos(d.items)
+  }, 'Guardando cotización…');
+  if (!resultado) return;
 
-  // Guardar otros conceptos
-  document.querySelectorAll('#otros-lista .componente-fila').forEach(fila => {
-    const nombre = fila.querySelector('input[type="text"]')?.value.trim();
-    const valor = parseFloat(fila.querySelector('.otro-valor')?.value) || 0;
-    if (nombre && valor > 0) {
-      items.push({ componente: nombre, valor });
-      costoBase += valor;
-    }
-  });
-
-  const pctIndirectos = parseFloat(document.getElementById('pct-indirectos').value) || 12;
-  const pctMargen = parseFloat(document.getElementById('pct-margen').value) || 30;
-  const aplicaRete = document.getElementById('aplica-rete').checked;
-  const pctRete = parseFloat(document.getElementById('pct-rete').value) || 6;
-
-  const indirectos = costoBase * (pctIndirectos / 100);
-  const subtotal1 = costoBase + indirectos;
-  const margen = subtotal1 * (pctMargen / 100);
-  const subtotal2 = subtotal1 + margen;
-  const rete = aplicaRete ? subtotal2 * (pctRete / 100) : 0;
-  const precioSugerido = subtotal2 + rete;
-
-  // Guardar orden
-  const { data: orden, error } = await db.from('ordenes').insert([{
-    numero_orden: numeroOrden,
-    cliente,
-    descripcion: document.getElementById('descripcion').value.trim(),
-    fecha_entrega: document.getElementById('fecha-entrega').value || null,
-    porcentaje_indirectos: pctIndirectos,
-    porcentaje_margen: pctMargen,
-    aplica_retefuente: aplicaRete,
-    porcentaje_retefuente: pctRete,
-    precio_sugerido: precioSugerido,
-    cantidad: parseFloat(document.getElementById('cantidad').value) || 1,
-    campos_pdf: recopilarCamposPDF(),
-    estado: 'cotizacion'
-  }]).select().single();
-
-  if (error) { alert('Error guardando: ' + error.message); return; }
-
-  // Guardar items
-  if (items.length > 0) {
-    const itemsConId = items.map(i => ({ ...i, orden_id: orden.id }));
-    await db.from('cotizacion_items').insert(itemsConId);
-  }
-
-  alert(`✅ Cotización guardada!\nNúmero de orden: ${numeroOrden}`);
-  ordenActualId = orden.id;
-  cargarDetalle(orden.id);
-  mostrarPantalla('pantalla-detalle');
+  const { orden } = resultado.data;
+  avisarGuardado(resultado, `✅ Cotización guardada!\nNúmero de orden: ${orden ? orden.numero_orden : ''}`);
+  if (orden) cargarDetalle(orden.id);
+  else mostrarPantalla('pantalla-inicio');
 }
 
 // =============================================
 // PANTALLA: LISTA DE ÓRDENES
 // =============================================
-async function cargarOrdenes() {
+function cargarOrdenes() {
   const contenedor = document.getElementById('lista-ordenes');
-  contenedor.innerHTML = '<p class="cargando">Cargando...</p>';
-
-  const { data, error } = await db
-    .from('ordenes')
-    .select('*')
-    .order('created_at', { ascending: false });
-
-  if (error || !data || data.length === 0) {
-    contenedor.innerHTML = '<p class="cargando">No hay órdenes aún. ¡Crea la primera!</p>';
-    return;
-  }
-
-  contenedor.innerHTML = '';
-  data.forEach(orden => {
-    const tarjeta = document.createElement('div');
-    tarjeta.className = 'tarjeta-orden';
-    tarjeta.onclick = () => {
-      ordenActualId = orden.id;
-      cargarDetalle(orden.id);
-      mostrarPantalla('pantalla-detalle');
-    };
-    tarjeta.innerHTML = `
-      <div class="orden-numero">${orden.numero_orden}</div>
-      <div class="orden-cliente">${orden.cliente}</div>
-      <div class="orden-descripcion">${orden.descripcion || ''}</div>
-      <div class="orden-footer">
-        <span>${orden.fecha_entrega ? '📅 ' + orden.fecha_entrega : ''}</span>
-        <span class="badge ${orden.estado}">${orden.estado}</span>
-      </div>
-    `;
-    contenedor.appendChild(tarjeta);
+  cargarEn(contenedor, () => leerApi('listarOrdenes'), ordenes => {
+    if (ordenes.length === 0) {
+      contenedor.innerHTML = '<p class="cargando">No hay órdenes aún. ¡Crea la primera!</p>';
+      return;
+    }
+    contenedor.innerHTML = '';
+    ordenes.forEach(orden => {
+      const tarjeta = document.createElement('div');
+      tarjeta.className = 'tarjeta-orden';
+      tarjeta.onclick = () => cargarDetalle(orden.id);
+      tarjeta.innerHTML = `
+        <div class="orden-numero">${escapeHtml(orden.numero_orden)}</div>
+        <div class="orden-cliente">${escapeHtml(orden.cliente)}</div>
+        <div class="orden-descripcion">${escapeHtml(orden.descripcion)}</div>
+        <div class="orden-footer">
+          <span>${orden.fecha_entrega ? '📅 ' + escapeHtml(formatFecha(orden.fecha_entrega)) : ''}</span>
+          <span class="badge ${escapeHtml(orden.estado)}">${escapeHtml(orden.estado)}</span>
+        </div>
+      `;
+      contenedor.appendChild(tarjeta);
+    });
   });
 }
 
 // =============================================
 // PANTALLA: DETALLE DE ORDEN
 // =============================================
-async function cargarDetalle(ordenId) {
+/** Olvida la orden anterior y carga esta desde el servidor. */
+function cargarDetalle(ordenId) {
   ordenActualId = ordenId;
-  const { data: orden } = await db.from('ordenes').select('*').eq('id', ordenId).single();
-  const { data: items } = await db.from('cotizacion_items').select('*').eq('orden_id', ordenId);
+  ordenActual = null;
+  activarPantalla('pantalla-detalle');
+  document.getElementById('detalle-titulo').textContent = 'Orden';
+  cargarEn(
+    document.getElementById('detalle-contenido'),
+    () => leerApi('obtenerOrden', { id: ordenId }),
+    datos => { ordenActual = datos; pintarDetalle(); }
+  );
+}
+
+function filaResumen(etiqueta, valor) {
+  return `<div class="fila-resumen"><span>${escapeHtml(etiqueta)}</span><span>${escapeHtml(valor)}</span></div>`;
+}
+
+function pintarDetalle() {
+  const { orden, items, desglose, totales } = ordenActual;
+  const falta = (orden.precio_sugerido || 0) - totales.abonado;
+  // Órdenes viejas: el precio guardado puede diferir en pesos del desglose redondeado.
+  const ajuste = (orden.precio_sugerido || 0) - desglose.total;
 
   document.getElementById('detalle-titulo').textContent = orden.numero_orden;
-
-  let itemsHTML = '';
-  let costoBase = 0;
-  (items || []).forEach(item => {
-    costoBase += item.valor;
-    itemsHTML += `<div class="fila-resumen"><span>${item.componente}</span><span>${formatPesos(item.valor)}</span></div>`;
-  });
-
-  const contenido = document.getElementById('detalle-contenido');
-  contenido.innerHTML = `
-    <button class="btn-principal" style="background:#e53e3e;font-size:14px;padding:10px" onclick="borrarOrden(${ordenId})">
+  document.getElementById('detalle-contenido').innerHTML = `
+    <button class="btn-principal" style="background:#e53e3e;font-size:14px;padding:10px" onclick="borrarOrden()">
       🗑️ Borrar esta cotización
     </button>
     <div class="analisis-card azul">
       <div>Cliente</div>
-      <div class="valor" style="font-size:20px">${orden.cliente}</div>
+      <div class="valor" style="font-size:20px">${escapeHtml(orden.cliente)}</div>
     </div>
-    ${orden.descripcion ? `<p>${orden.descripcion}</p>` : ''}
-    ${orden.fecha_entrega ? `<p>📅 Entrega: ${orden.fecha_entrega}</p>` : ''}
+    ${orden.descripcion ? `<p>${escapeHtml(orden.descripcion)}</p>` : ''}
+    ${orden.fecha_entrega ? `<p>📅 Entrega: ${escapeHtml(formatFecha(orden.fecha_entrega))}</p>` : ''}
 
     <h3>💰 Cotización</h3>
     <div class="resumen-cotizacion">
-      ${itemsHTML}
-      <div class="fila-resumen"><span>Costo base</span><span>${formatPesos(costoBase)}</span></div>
-      <div class="fila-resumen"><span>+ Indirectos (${orden.porcentaje_indirectos}%)</span><span>${formatPesos(costoBase * orden.porcentaje_indirectos / 100)}</span></div>
-      <div class="fila-resumen"><span>+ Margen (${orden.porcentaje_margen}%)</span><span>${formatPesos(costoBase * (1 + orden.porcentaje_indirectos/100) * orden.porcentaje_margen / 100)}</span></div>
-      ${orden.aplica_retefuente ? `<div class="fila-resumen"><span>+ Retefuente (${orden.porcentaje_retefuente}%)</span><span>${formatPesos(orden.precio_sugerido * orden.porcentaje_retefuente / 100)}</span></div>` : ''}
+      ${items.map(i => filaResumen(i.componente, formatPesos(i.valor))).join('')}
+      ${filaResumen('Costo base', formatPesos(desglose.costo_base))}
+      ${filaResumen(`+ Indirectos (${orden.porcentaje_indirectos}%)`, formatPesos(desglose.indirectos))}
+      ${filaResumen(`+ Margen (${orden.porcentaje_margen}%)`, formatPesos(desglose.margen))}
+      ${orden.aplica_retefuente ? filaResumen(`+ Retefuente (${orden.porcentaje_retefuente}%)`, formatPesos(desglose.retefuente)) : ''}
+      ${ajuste !== 0 ? filaResumen('Ajuste', formatPesos(ajuste)) : ''}
       <div class="fila-resumen total"><span>PRECIO A COBRAR</span><span>${formatPesos(orden.precio_sugerido)}</span></div>
     </div>
-    <div id="resumen-abonos-${ordenId}"></div>
+    <div class="resumen-cotizacion" style="margin-top:8px">
+      ${filaResumen('💰 A cobrar', formatPesos(orden.precio_sugerido))}
+      ${filaResumen('✅ Abonado', formatPesos(totales.abonado))}
+      <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
+        <span>${falta > 0 ? '⏳ Falta' : '✅ Pagado'}</span><span>${formatPesos(Math.abs(falta))}</span>
+      </div>
+    </div>
 
-    <button class="btn-principal" style="background:#c05621" onclick="generarPDF(${ordenId})">
+    <button class="btn-principal" style="background:#c05621" onclick="generarPDF()">
       📄 Generar PDF Cotización
     </button>
 
-    <button class="btn-whatsapp" onclick="compartirWhatsApp(${JSON.stringify(orden).replace(/"/g, '&quot;')}, ${JSON.stringify(items || []).replace(/"/g, '&quot;')})">
+    <button class="btn-whatsapp" onclick="compartirWhatsApp()">
       📱 Enviar por WhatsApp
     </button>
 
-    <button class="btn-principal naranja" onclick="mostrarPantalla('pantalla-gastos'); inicializarGastos(${ordenId})">
+    <button class="btn-principal naranja" onclick="abrirGastos()">
       💸 Registrar Compra de Materiales
     </button>
 
-    <button class="btn-principal" style="background:#6b46c1" onclick="mostrarPantalla('pantalla-abonos'); cargarAbonos(${ordenId})">
+    <button class="btn-principal" style="background:#6b46c1" onclick="abrirAbonos()">
       💵 Registrar Abono
     </button>
 
     ${orden.estado !== 'cerrada' ? `
-    <button class="btn-principal verde" onclick="cerrarOrden(${ordenId})">
+    <button class="btn-principal verde" onclick="cerrarOrden()">
       🏁 Cerrar Orden
     </button>` : `
-    <button class="btn-principal verde" onclick="mostrarPantalla('pantalla-analisis'); cargarAnalisis(${ordenId})">
+    <button class="btn-principal verde" onclick="abrirAnalisis()">
       📊 Ver Análisis de Ganancia
     </button>`}
+    ${htmlEstadoCompras()}
   `;
-  cargarResumenAbonos(ordenId);
-  cargarResumenGastosParciales(ordenId);
+}
+
+function htmlEstadoCompras() {
+  const { items, gastos, totales } = ordenActual;
+  if (items.length === 0) return '';
+
+  const gastadoPor = new Map();
+  gastos.forEach(g => gastadoPor.set(g.componente, (gastadoPor.get(g.componente) || 0) + g.valor));
+  const falta = items.reduce((suma, i) => suma + i.valor, 0) - totales.gastado;
+
+  return `
+    <h3>🛒 Estado de compras</h3>
+    <div class="resumen-cotizacion">
+      ${items.map(item => {
+        const gastado = gastadoPor.get(item.componente) || 0;
+        return `
+          <div class="fila-resumen">
+            <span>${escapeHtml(item.componente)}</span>
+            <span style="color:${item.valor > gastado ? '#e53e3e' : '#276749'}">${gastado > 0 ? formatPesos(gastado) : '⏳ Pendiente'}</span>
+          </div>`;
+      }).join('')}
+      <div class="fila-resumen total"><span>Total comprado</span><span>${formatPesos(totales.gastado)}</span></div>
+      <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
+        <span>${falta > 0 ? 'Falta comprar' : '✅ Todo comprado'}</span>
+        <span>${formatPesos(Math.abs(falta))}</span>
+      </div>
+    </div>
+  `;
 }
 
 // =============================================
 // WHATSAPP
 // =============================================
-function compartirWhatsApp(orden, items) {
+function compartirWhatsApp() {
+  const { orden, items } = ordenActual;
   let mensaje = `*COTIZACIÓN LITOGRAFÍA*\n`;
   mensaje += `━━━━━━━━━━━━━━━━━━\n`;
   mensaje += `📋 Orden: ${orden.numero_orden}\n`;
@@ -380,85 +591,62 @@ function compartirWhatsApp(orden, items) {
 // =============================================
 // PANTALLA: GASTOS REALES
 // =============================================
-function inicializarGastos(ordenId) {
-  ordenActualId = ordenId;
-  document.getElementById('gastos-orden-info').textContent = `Registrar compra de materiales`;
+function abrirGastos() {
+  const { orden } = ordenActual;
+  activarPantalla('pantalla-gastos');
+  document.getElementById('gastos-orden-info').textContent = `${orden.numero_orden} - ${orden.cliente}`;
+  document.getElementById('gastos-otros-lista').innerHTML = '';
+  pintarComponentes(document.getElementById('gastos-lista'), calcularTotalGasto);
+  resetearCampos('pantalla-gastos');
+  calcularTotalGasto();
+}
 
-  const contenedor = document.getElementById('gastos-lista');
-  contenedor.innerHTML = '';
-
-  COMPONENTES.forEach(comp => {
-    const fila = document.createElement('div');
-    fila.className = 'componente-fila';
-    fila.innerHTML = `
-      <label>${comp}</label>
-      <input type="number" id="gasto-${comp}" placeholder="$0" min="0" onchange="calcularTotalGasto()" />
-    `;
-    contenedor.appendChild(fila);
-  });
+function agregarGastoOtro() {
+  agregarFilaLibre(document.getElementById('gastos-otros-lista'), calcularTotalGasto);
 }
 
 function calcularTotalGasto() {
-  let total = 0;
-  COMPONENTES.forEach(comp => {
-    const input = document.getElementById(`gasto-${comp}`);
-    if (input) total += parseFloat(input.value) || 0;
-  });
+  const total = leerConceptos('gastos-lista', 'gastos-otros-lista').reduce((suma, g) => suma + g.valor, 0);
   document.getElementById('gasto-total').textContent = formatPesos(total);
 }
 
 async function guardarGastos() {
-  const gastos = [];
-  const nota = document.getElementById('nota-gasto')?.value.trim() || '';
-
-  COMPONENTES.forEach(comp => {
-    const input = document.getElementById(`gasto-${comp}`);
-    const valor = parseFloat(input?.value) || 0;
-    if (valor > 0) gastos.push({ componente: comp, valor, orden_id: ordenActualId, nota });
-  });
-
-  // Gastos otros
-  document.querySelectorAll('#gastos-otros-lista .componente-fila').forEach(fila => {
-    const nombre = fila.querySelector('input[type="text"]')?.value.trim();
-    const valor = parseFloat(fila.querySelector('.gasto-otro-valor')?.value) || 0;
-    if (nombre && valor > 0) gastos.push({ componente: nombre, valor, orden_id: ordenActualId, nota });
-  });
-
+  const gastos = leerConceptos('gastos-lista', 'gastos-otros-lista');
   if (gastos.length === 0) { alert('Por favor registra al menos un gasto'); return; }
+  const problema = revisarConceptos(gastos);
+  if (problema) { alert(problema); return; }
 
-  await db.from('gasto_items').insert(gastos);
+  const resultado = await guardar('registrarGastos', {
+    orden_id: ordenActualId,
+    nota: document.getElementById('nota-gasto').value.trim(),
+    gastos: soloDatos(gastos)
+  }, 'Guardando compra…');
+  if (!resultado) return;
 
-  alert('✅ Gastos guardados correctamente');
+  avisarGuardado(resultado, '✅ Gastos guardados correctamente');
   cargarDetalle(ordenActualId);
-  mostrarPantalla('pantalla-detalle');
 }
 
 // =============================================
 // PANTALLA: ANÁLISIS
 // =============================================
-async function cargarAnalisis(ordenId) {
-  ordenActualId = ordenId;
-  const { data: orden } = await db.from('ordenes').select('*').eq('id', ordenId).single();
-  const { data: gastos } = await db.from('gasto_items').select('*').eq('orden_id', ordenId);
-
-  let totalGastado = 0;
-  (gastos || []).forEach(g => totalGastado += g.valor);
-
+function abrirAnalisis() {
+  const { orden, totales } = ordenActual;
   const cobrado = orden.cobrado_real || 0;
-  const ganancia = cobrado - totalGastado;
+  const ganancia = cobrado - totales.gastado;
   const margenReal = cobrado > 0 ? (ganancia / cobrado * 100) : 0;
   const margenEsperado = orden.porcentaje_margen;
   const cumplio = margenReal >= margenEsperado;
 
-  const contenido = document.getElementById('analisis-contenido');
-  contenido.innerHTML = `
+  activarPantalla('pantalla-analisis');
+  document.getElementById('analisis-contenido').innerHTML = `
     <div class="analisis-card azul">
       <div>💰 Cobrado al cliente</div>
       <div class="valor">${formatPesos(cobrado)}</div>
     </div>
     <div class="analisis-card rojo">
       <div>💸 Total gastado</div>
-      <div class="valor">${formatPesos(totalGastado)}</div>
+      <div class="valor">${formatPesos(totales.gastado)}</div>
     </div>
     <div class="analisis-card ${ganancia >= 0 ? 'verde' : 'rojo'}">
       <div>✅ Ganancia neta</div>
@@ -466,114 +654,79 @@ async function cargarAnalisis(ordenId) {
     </div>
     <div class="analisis-card ${cumplio ? 'verde' : 'rojo'}">
       <div>📊 Margen real vs esperado</div>
-      <div class="valor">${margenReal.toFixed(1)}% vs ${margenEsperado}%</div>
+      <div class="valor">${margenReal.toFixed(1)}% vs ${escapeHtml(margenEsperado)}%</div>
       <div>${cumplio ? '✅ ¡Objetivo cumplido!' : '⚠️ Por debajo del objetivo'}</div>
     </div>
     <div class="resumen-cotizacion">
-      <div class="fila-resumen"><span>Precio sugerido cotización</span><span>${formatPesos(orden.precio_sugerido)}</span></div>
-      <div class="fila-resumen"><span>Cobrado real</span><span>${formatPesos(cobrado)}</span></div>
+      ${filaResumen('Precio sugerido cotización', formatPesos(orden.precio_sugerido))}
+      ${filaResumen('Cobrado real', formatPesos(cobrado))}
       <div class="fila-resumen total"><span>Diferencia</span><span>${formatPesos(cobrado - orden.precio_sugerido)}</span></div>
     </div>
   `;
 }
 
 // =============================================
-// UTILIDADES
-// =============================================
-function generarNumeroOrden() {
-  const now = new Date();
-  const year = now.getFullYear().toString().slice(-2);
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const random = Math.floor(Math.random() * 1000).toString().padStart(3, '0');
-  return `ORD-${year}${month}${day}-${random}`;
-}
-
-function formatPesos(valor) {
-  return new Intl.NumberFormat('es-CO', {
-    style: 'currency',
-    currency: 'COP',
-    minimumFractionDigits: 0
-  }).format(valor || 0);
-}
-
-// =============================================
 // DASHBOARD / CUADRO DE CONTROL
 // =============================================
-async function cargarDashboard() {
-  const contenedor = document.getElementById('dashboard-contenido');
-  contenedor.innerHTML = '<p class="cargando">Cargando...</p>';
+function cargarDashboard() {
+  ordenesDashboard = [];
+  cargarEn(document.getElementById('dashboard-contenido'), () => leerApi('listarOrdenes'), ordenes => {
+    ordenesDashboard = ordenes;
+    pintarDashboard();
+  });
+}
 
-  const { data: ordenes } = await db.from('ordenes').select('*').order('fecha_entrega', { ascending: true });
-
-  if (!ordenes) { contenedor.innerHTML = '<p class="cargando">Error cargando datos</p>'; return; }
+function pintarDashboard() {
+  // Por fecha de entrega; las que no tienen fecha, al final.
+  const ordenes = [...ordenesDashboard].sort((a, b) =>
+    (a.fecha_entrega || '9999').localeCompare(b.fecha_entrega || '9999'));
 
   const total = ordenes.length;
   const pendientes = ordenes.filter(o => o.estado === 'cotizacion').length;
   const aprobadas = ordenes.filter(o => o.estado_aprobacion === 'aprobada').length;
   const cerradas = ordenes.filter(o => o.estado === 'cerrada').length;
 
-  const hoy = new Date();
-  const en3dias = new Date();
-  en3dias.setDate(hoy.getDate() + 3);
+  // Se comparan días completos ('AAAA-MM-DD'): lo que se entrega hoy no está vencido.
+  const ahora = new Date();
+  const hoy = fechaLocalISO(ahora);
+  const en3dias = fechaLocalISO(new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate() + 3));
+  const abiertas = ordenes.filter(o => o.fecha_entrega && o.estado !== 'cerrada');
+  const vencidas = abiertas.filter(o => o.fecha_entrega < hoy);
+  const proximasAVencer = abiertas.filter(o => o.fecha_entrega >= hoy && o.fecha_entrega <= en3dias);
 
-  const proximasAVencer = ordenes.filter(o => {
-    if (!o.fecha_entrega || o.estado === 'cerrada') return false;
-    const fecha = new Date(o.fecha_entrega);
-    return fecha <= en3dias && fecha >= hoy;
-  });
-
-  const vencidas = ordenes.filter(o => {
-    if (!o.fecha_entrega || o.estado === 'cerrada') return false;
-    const fecha = new Date(o.fecha_entrega);
-    return fecha < hoy;
-  });
-
-  const totalCotizado = ordenes.reduce((sum, o) => sum + (o.precio_sugerido || 0), 0);
-  const totalCobrado = ordenes.reduce((sum, o) => sum + (o.cobrado_real || 0), 0);
-
-  const { data: todosGastos } = await db.from('gasto_items').select('valor, orden_id');
-  const gastosPorOrden = {};
-  (todosGastos || []).forEach(g => {
-    gastosPorOrden[g.orden_id] = (gastosPorOrden[g.orden_id] || 0) + g.valor;
-  });
+  const sumar = (lista, campo) => lista.reduce((suma, o) => suma + (o[campo] || 0), 0);
   const totalUtilidades = ordenes
-    .filter(o => o.cobrado_real > 0 && gastosPorOrden[o.id])
-    .reduce((sum, o) => sum + (o.cobrado_real - gastosPorOrden[o.id]), 0);
+    .filter(o => o.cobrado_real > 0 && o.total_gastado)
+    .reduce((suma, o) => suma + (o.cobrado_real - o.total_gastado), 0);
 
-  // Mes actual
-  const mesActual = hoy.getMonth();
-  const anioActual = hoy.getFullYear();
   const ordenesMes = ordenes.filter(o => {
     const fecha = new Date(o.created_at);
-    return fecha.getMonth() === mesActual && fecha.getFullYear() === anioActual;
+    return fecha.getMonth() === ahora.getMonth() && fecha.getFullYear() === ahora.getFullYear();
   });
-  const cotizadoMes = ordenesMes.reduce((sum, o) => sum + (o.precio_sugerido || 0), 0);
-  const cobradoMes = ordenesMes.reduce((sum, o) => sum + (o.cobrado_real || 0), 0);
 
   let alertasHTML = '';
   if (vencidas.length > 0) {
     alertasHTML += `<div class="analisis-card rojo">
       <div>🚨 Órdenes vencidas (${vencidas.length})</div>
-      ${vencidas.map(o => `<div style="margin-top:8px;font-weight:bold">${o.numero_orden} - ${o.cliente}</div>`).join('')}
+      ${vencidas.map(o => `<div style="margin-top:8px;font-weight:bold">${escapeHtml(o.numero_orden)} - ${escapeHtml(o.cliente)}</div>`).join('')}
     </div>`;
   }
   if (proximasAVencer.length > 0) {
     alertasHTML += `<div class="analisis-card" style="border-color:#f6ad55;background:#fffaf0">
       <div>⚠️ Próximas a vencer (${proximasAVencer.length})</div>
-      ${proximasAVencer.map(o => `<div style="margin-top:8px;font-weight:bold;color:#c05621">${o.numero_orden} - ${o.cliente} → ${o.fecha_entrega}</div>`).join('')}
+      ${proximasAVencer.map(o => `<div style="margin-top:8px;font-weight:bold;color:#c05621">${escapeHtml(o.numero_orden)} - ${escapeHtml(o.cliente)} → ${o.fecha_entrega === hoy ? 'HOY' : escapeHtml(formatFecha(o.fecha_entrega))}</div>`).join('')}
     </div>`;
   }
 
-  contenedor.innerHTML = `
+  document.getElementById('dashboard-contenido').innerHTML = `
     <h3>📅 Mes actual</h3>
     <div class="analisis-card azul">
       <div>💰 Cotizado este mes</div>
-      <div class="valor">${formatPesos(cotizadoMes)}</div>
+      <div class="valor">${formatPesos(sumar(ordenesMes, 'precio_sugerido'))}</div>
     </div>
     <div class="analisis-card verde">
       <div>✅ Cobrado este mes</div>
-      <div class="valor">${formatPesos(cobradoMes)}</div>
+      <div class="valor">${formatPesos(sumar(ordenesMes, 'cobrado_real'))}</div>
     </div>
 
     <h3>📊 Resumen general</h3>
@@ -582,33 +735,35 @@ async function cargarDashboard() {
       <div class="fila-resumen"><span>📝 En cotización</span><span>${pendientes}</span></div>
       <div class="fila-resumen"><span>✅ Aprobadas</span><span>${aprobadas}</span></div>
       <div class="fila-resumen"><span>🏁 Cerradas</span><span>${cerradas}</span></div>
-      <div class="fila-resumen total"><span>Total cotizado</span><span>${formatPesos(totalCotizado)}</span></div>
-      <div class="fila-resumen total"><span>Total cobrado</span><span>${formatPesos(totalCobrado)}</span></div>
+      <div class="fila-resumen total"><span>Total cotizado</span><span>${formatPesos(sumar(ordenes, 'precio_sugerido'))}</span></div>
+      <div class="fila-resumen total"><span>Total cobrado</span><span>${formatPesos(sumar(ordenes, 'cobrado_real'))}</span></div>
       <div class="fila-resumen total" style="color:#276749"><span>💚 Total utilidades</span><span>${formatPesos(totalUtilidades)}</span></div>
     </div>
 
     ${alertasHTML}
 
     <h3>📋 Todas las órdenes</h3>
-    ${ordenes.map(o => `
+    ${ordenes.map(o => {
+      const aprobada = o.estado_aprobacion === 'aprobada';
+      return `
       <div class="tarjeta-orden">
-        <div class="orden-numero">${o.numero_orden}</div>
-        <div class="orden-cliente">${o.cliente}</div>
-        <div class="orden-descripcion">${o.descripcion || ''}</div>
+        <div class="orden-numero">${escapeHtml(o.numero_orden)}</div>
+        <div class="orden-cliente">${escapeHtml(o.cliente)}</div>
+        <div class="orden-descripcion">${escapeHtml(o.descripcion)}</div>
         <div class="orden-footer">
-          <span class="badge ${o.estado}">${o.estado}</span>
-          <span class="badge ${o.estado_aprobacion === 'aprobada' ? 'cerrada' : 'cotizacion'}">
-            ${o.estado_aprobacion === 'aprobada' ? '✅ Aprobada' : '⏳ Pendiente'}
+          <span class="badge ${escapeHtml(o.estado)}">${escapeHtml(o.estado)}</span>
+          <span class="badge ${aprobada ? 'cerrada' : 'cotizacion'}">
+            ${aprobada ? '✅ Aprobada' : '⏳ Pendiente'}
           </span>
         </div>
         ${o.estado !== 'cerrada' ? `
-        <button class="btn-principal ${o.estado_aprobacion === 'aprobada' ? 'naranja' : 'verde'}" 
+        <button class="btn-principal ${aprobada ? 'naranja' : 'verde'}"
           style="margin-top:10px;font-size:14px;padding:10px"
-          onclick="toggleAprobacion(${o.id}, '${o.estado_aprobacion}')">
-          ${o.estado_aprobacion === 'aprobada' ? '↩️ Marcar como pendiente' : '✅ Marcar como aprobada'}
+          onclick="cambiarAprobacion(${Number(o.id)}, '${aprobada ? 'pendiente' : 'aprobada'}')">
+          ${aprobada ? '↩️ Marcar como pendiente' : '✅ Marcar como aprobada'}
         </button>` : ''}
-      </div>
-    `).join('')}
+      </div>`;
+    }).join('')}
 
     <h3>📥 Exportar datos</h3>
     <button class="btn-principal" onclick="exportarExcel()">
@@ -617,52 +772,54 @@ async function cargarDashboard() {
   `;
 }
 
-async function toggleAprobacion(ordenId, estadoActual) {
-  const nuevoEstado = estadoActual === 'aprobada' ? 'pendiente' : 'aprobada';
-  await db.from('ordenes').update({ estado_aprobacion: nuevoEstado }).eq('id', ordenId);
-  cargarDashboard();
+async function cambiarAprobacion(ordenId, nuevoEstado) {
+  const resultado = await guardar('cambiarAprobacion', { id: ordenId, estado_aprobacion: nuevoEstado });
+  if (!resultado) return;
+  ordenesDashboard = ordenesDashboard.map(o => o.id === ordenId ? { ...o, ...resultado.data.orden } : o);
+  pintarDashboard();
 }
 
 // =============================================
 // EXPORTAR A EXCEL
 // =============================================
-async function exportarExcel() {
-  const { data: ordenes } = await db.from('ordenes').select('*').order('created_at', { ascending: false });
+/** Excel ejecuta como fórmula un texto que empiece por = + - @: se antepone un apóstrofo. */
+function celdaCsv(valor) {
+  let texto = String(valor ?? '');
+  if (typeof valor === 'string' && /^[=+\-@\t\r]/.test(texto)) texto = "'" + texto;
+  return `"${texto.replace(/"/g, '""')}"`;
+}
 
-  if (!ordenes || ordenes.length === 0) { alert('No hay órdenes para exportar'); return; }
-
+function generarCsv(ordenes) {
   const filas = [
     ['Número Orden', 'Cliente', 'Descripción', 'Fecha Entrega', 'Estado', 'Aprobación', 'Precio Sugerido', 'Cobrado Real', 'Ganancia', 'Margen Real %', 'Fecha Creación']
   ];
-
   ordenes.forEach(o => {
-    const ganancia = (o.cobrado_real || 0) - 0;
-    const margen = o.cobrado_real > 0 ? ((o.cobrado_real - 0) / o.cobrado_real * 100).toFixed(1) : '';
+    const cobrado = o.cobrado_real || 0;
+    const ganancia = cobrado - (o.total_gastado || 0);
     filas.push([
       o.numero_orden,
       o.cliente,
-      o.descripcion || '',
-      o.fecha_entrega || '',
+      o.descripcion,
+      o.fecha_entrega,
       o.estado,
-      o.estado_aprobacion,
+      o.estado_aprobacion || 'pendiente',
       o.precio_sugerido || 0,
-      o.cobrado_real || 0,
-      o.cobrado_real || 0,
-      margen,
-      new Date(o.created_at).toLocaleDateString('es-CO')
+      cobrado,
+      ganancia,
+      cobrado > 0 ? Number((ganancia / cobrado * 100).toFixed(1)) : '',
+      o.created_at ? new Date(o.created_at).toLocaleDateString('es-CO') : ''
     ]);
   });
+  return filas.map(fila => fila.map(celdaCsv).join(',')).join('\n');
+}
 
-  // Convertir a CSV (compatible con Excel)
-  const csv = filas.map(fila =>
-    fila.map(celda => `"${String(celda).replace(/"/g, '""')}"`).join(',')
-  ).join('\n');
-
-  const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+function exportarExcel() {
+  if (ordenesDashboard.length === 0) { alert('No hay órdenes para exportar'); return; }
+  const blob = new Blob(['\ufeff' + generarCsv(ordenesDashboard)], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `litografia_ordenes_${new Date().toISOString().slice(0,10)}.csv`;
+  link.download = `litografia_ordenes_${fechaLocalISO(new Date())}.csv`;
   link.click();
   URL.revokeObjectURL(url);
 }
@@ -688,9 +845,8 @@ function cargarImagenBase64(url) {
   });
 }
 
-async function generarPDF(ordenId) {
-  const { data: orden } = await db.from('ordenes').select('*').eq('id', ordenId).single();
-  if (!orden) { alert('No se pudo cargar la orden'); return; }
+async function generarPDF() {
+  const { orden } = ordenActual;
 
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
@@ -803,8 +959,11 @@ async function generarPDF(ordenId) {
   doc.text('LOS DISEÑOS ANTERIORES SERAN SUMINISTRADOS POR EL CLIENTE', margenIzq, y);
   y += 8;
 
-  const formaPago = campos.formaPago || '50% al contratar y 50% contra entrega.';
-  doc.text(`FORMA DE PAGO: ${formaPago}`, margenIzq, y);
+  // formaPago: nombre antiguo del campo
+  const formaPago = campos.pago || campos.formaPago || '50% al contratar y 50% contra entrega.';
+  const lineasPago = doc.splitTextToSize(`FORMA DE PAGO: ${formaPago}`, ancho);
+  doc.text(lineasPago, margenIzq, y);
+  y += (lineasPago.length - 1) * 4;
   y += 10;
 
   doc.setFont('helvetica', 'normal');
@@ -835,217 +994,109 @@ async function generarPDF(ordenId) {
 // =============================================
 // BORRAR ORDEN
 // =============================================
-async function borrarOrden(ordenId) {
-  const confirmado = confirm('¿Estás seguro de que quieres borrar esta cotización? Esta acción no se puede deshacer.');
-  if (!confirmado) return;
+async function borrarOrden() {
+  if (!confirm(`¿Estás seguro de que quieres borrar la cotización ${ordenActual.orden.numero_orden} de ${ordenActual.orden.cliente}?\n\nDejará de aparecer en la app.`)) return;
 
-  await db.from('cotizacion_items').delete().eq('orden_id', ordenId);
-  await db.from('gasto_items').delete().eq('orden_id', ordenId);
-  await db.from('abonos').delete().eq('orden_id', ordenId);
-  await db.from('ordenes').delete().eq('id', ordenId);
-
+  const resultado = await guardar('eliminarOrden', { id: ordenActualId }, 'Borrando…');
+  if (!resultado) return;
+  ordenActual = null;
+  ordenActualId = null;
   alert('✅ Cotización borrada correctamente');
   mostrarPantalla('pantalla-inicio');
 }
 
 // =============================================
-// ABONOS
+// PANTALLA: ABONOS
 // =============================================
-let contadorGastosOtros = 0;
-
-function agregarGastoOtro() {
-  contadorGastosOtros++;
-  const contenedor = document.getElementById('gastos-otros-lista');
-  const fila = document.createElement('div');
-  fila.className = 'componente-fila';
-  fila.id = `gasto-otro-${contadorGastosOtros}`;
-  fila.innerHTML = `
-    <input type="text" placeholder="Concepto" 
-      style="flex:1;padding:10px;border:2px solid #e2e8f0;border-radius:8px;font-size:15px;margin-right:8px" />
-    <input type="number" placeholder="$0" min="0" 
-      class="gasto-otro-valor"
-      style="width:110px;padding:10px;border:2px solid #e2e8f0;border-radius:8px;font-size:15px;text-align:right"
-      onchange="calcularTotalGasto()" />
-    <button onclick="document.getElementById('gasto-otro-${contadorGastosOtros}').remove(); calcularTotalGasto();" 
-      style="background:none;border:none;color:#e53e3e;font-size:20px;cursor:pointer;margin-left:8px">✕</button>
-  `;
-  contenedor.appendChild(fila);
+function abrirAbonos() {
+  activarPantalla('pantalla-abonos');
+  resetearCampos('pantalla-abonos');
+  pintarAbonos();
 }
 
-function calcularTotalGasto() {
-  let total = 0;
-  COMPONENTES.forEach(comp => {
-    const input = document.getElementById(`gasto-${comp}`);
-    if (input) total += parseFloat(input.value) || 0;
-  });
-  document.querySelectorAll('.gasto-otro-valor').forEach(input => {
-    total += parseFloat(input.value) || 0;
-  });
-  document.getElementById('gasto-total').textContent = formatPesos(total);
-}
-
-async function cargarAbonos(ordenId) {
-  ordenActualId = ordenId;
-  const { data: orden } = await db.from('ordenes').select('*').eq('id', ordenId).single();
-  const { data: abonos } = await db.from('abonos').select('*').eq('orden_id', ordenId).order('created_at', { ascending: true });
+function pintarAbonos() {
+  const { orden, abonos, totales } = ordenActual;
+  const falta = (orden.precio_sugerido || 0) - totales.abonado;
 
   document.getElementById('abonos-orden-info').textContent = `${orden.numero_orden} - ${orden.cliente}`;
-
-  const totalAbonado = (abonos || []).reduce((sum, a) => sum + a.valor, 0);
-  const falta = (orden.precio_sugerido || 0) - totalAbonado;
-
   document.getElementById('resumen-cobro').innerHTML = `
-    <div class="fila-resumen"><span>💰 Valor a cobrar</span><span>${formatPesos(orden.precio_sugerido)}</span></div>
-    <div class="fila-resumen"><span>✅ Total abonado</span><span>${formatPesos(totalAbonado)}</span></div>
+    ${filaResumen('💰 Valor a cobrar', formatPesos(orden.precio_sugerido))}
+    ${filaResumen('✅ Total abonado', formatPesos(totales.abonado))}
     <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
       <span>${falta > 0 ? '⏳ Falta por cobrar' : '✅ Pagado completo'}</span>
       <span>${formatPesos(Math.abs(falta))}</span>
     </div>
   `;
-
-  const lista = document.getElementById('lista-abonos-detalle');
-  lista.innerHTML = '';
-  if (!abonos || abonos.length === 0) {
-    lista.innerHTML = '<p class="cargando">No hay abonos registrados</p>';
-  } else {
-    abonos.forEach(a => {
-      lista.innerHTML += `
+  document.getElementById('lista-abonos-detalle').innerHTML = abonos.length === 0
+    ? '<p class="cargando">No hay abonos registrados</p>'
+    : abonos.map(a => `
         <div class="tarjeta-orden">
           <div class="orden-cliente">${formatPesos(a.valor)}</div>
-          <div class="orden-descripcion">${a.nota || 'Sin nota'}</div>
-          <div class="orden-numero">${new Date(a.created_at).toLocaleDateString('es-CO')}</div>
+          <div class="orden-descripcion">${escapeHtml(a.nota || 'Sin nota')}</div>
+          <div class="orden-numero">${a.created_at ? escapeHtml(new Date(a.created_at).toLocaleDateString('es-CO')) : ''}</div>
         </div>
-      `;
-    });
-  }
+      `).join('');
 }
 
 async function guardarAbono() {
-  const valor = parseFloat(document.getElementById('valor-abono').value) || 0;
+  const valor = Math.round(Number(document.getElementById('valor-abono').value)) || 0;
   if (valor <= 0) { alert('Por favor escribe el valor del abono'); return; }
 
-  const nota = document.getElementById('nota-abono').value.trim();
+  const resultado = await guardar('registrarAbono', {
+    orden_id: ordenActualId,
+    valor,
+    nota: document.getElementById('nota-abono').value.trim()
+  }, 'Guardando abono…');
+  if (!resultado) return;
 
-  await db.from('abonos').insert([{ orden_id: ordenActualId, valor, nota }]);
+  resetearCampos('pantalla-abonos');
+  avisarGuardado(resultado, '✅ Abono guardado');
 
-  // Actualizar total abonado en la orden
-  const { data: abonos } = await db.from('abonos').select('valor').eq('orden_id', ordenActualId);
-  const totalAbonado = (abonos || []).reduce((sum, a) => sum + a.valor, 0);
-  const { data: orden } = await db.from('ordenes').select('precio_sugerido').eq('id', ordenActualId).single();
-
-  const nuevoEstado = totalAbonado >= orden.precio_sugerido ? 'cerrada' : 'en-proceso';
-  await db.from('ordenes').update({ total_abonado: totalAbonado, estado: nuevoEstado, cobrado_real: totalAbonado }).eq('id', ordenActualId);
-
-  document.getElementById('valor-abono').value = '';
-  document.getElementById('nota-abono').value = '';
-
-  alert('✅ Abono guardado');
-  cargarAbonos(ordenActualId);
-}
-
-async function cargarResumenAbonos(ordenId) {
-  const { data: orden } = await db.from('ordenes').select('*').eq('id', ordenId).single();
-  const { data: abonos } = await db.from('abonos').select('valor').eq('orden_id', ordenId);
-
-  const totalAbonado = (abonos || []).reduce((sum, a) => sum + a.valor, 0);
-  const falta = (orden.precio_sugerido || 0) - totalAbonado;
-
-  const contenedor = document.getElementById(`resumen-abonos-${ordenId}`);
-  if (!contenedor) return;
-
-  contenedor.innerHTML = `
-    <div class="resumen-cotizacion" style="margin-top:8px">
-      <div class="fila-resumen"><span>💰 A cobrar</span><span>${formatPesos(orden.precio_sugerido)}</span></div>
-      <div class="fila-resumen"><span>✅ Abonado</span><span>${formatPesos(totalAbonado)}</span></div>
-      <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
-        <span>${falta > 0 ? '⏳ Falta' : '✅ Pagado'}</span><span>${formatPesos(Math.abs(falta))}</span>
-      </div>
-    </div>
-  `;
-}
-
-async function cargarResumenGastosParciales(ordenId) {
-  const { data: cotItems } = await db.from('cotizacion_items').select('*').eq('orden_id', ordenId);
-  const { data: gastos } = await db.from('gasto_items').select('*').eq('orden_id', ordenId);
-
-  if (!cotItems || cotItems.length === 0) return;
-
-  // Agrupar gastos por componente
-  const gastadoPor = {};
-  (gastos || []).forEach(g => {
-    gastadoPor[g.componente] = (gastadoPor[g.componente] || 0) + g.valor;
-  });
-
-  const totalCotizado = cotItems.reduce((sum, i) => sum + i.valor, 0);
-  const totalGastado = Object.values(gastadoPor).reduce((sum, v) => sum + v, 0);
-  const falta = totalCotizado - totalGastado;
-
-  // Insertar en el detalle
-  const contenido = document.getElementById('detalle-contenido');
-  if (!contenido) return;
-
-  let filasHTML = '';
-  cotItems.forEach(item => {
-    const gastado = gastadoPor[item.componente] || 0;
-    const diff = item.valor - gastado;
-    filasHTML += `
-      <div class="fila-resumen">
-        <span>${item.componente}</span>
-        <span style="color:${diff > 0 ? '#e53e3e' : '#276749'}">${gastado > 0 ? formatPesos(gastado) : '⏳ Pendiente'}</span>
-      </div>
-    `;
-  });
-
-  const divGastos = document.createElement('div');
-  divGastos.innerHTML = `
-    <h3>🛒 Estado de compras</h3>
-    <div class="resumen-cotizacion">
-      ${filasHTML}
-      <div class="fila-resumen total"><span>Total comprado</span><span>${formatPesos(totalGastado)}</span></div>
-      <div class="fila-resumen total" style="color:${falta > 0 ? '#e53e3e' : '#276749'}">
-        <span>${falta > 0 ? 'Falta comprar' : '✅ Todo comprado'}</span>
-        <span>${formatPesos(Math.abs(falta))}</span>
-      </div>
-    </div>
-  `;
-  contenido.appendChild(divGastos);
+  // Los totales anteriores ya no valen: se vuelven a pedir.
+  ordenActual = null;
+  document.getElementById('resumen-cobro').innerHTML = '';
+  const id = ordenActualId;
+  cargarEn(
+    document.getElementById('lista-abonos-detalle'),
+    () => leerApi('obtenerOrden', { id }),
+    datos => { ordenActual = datos; pintarAbonos(); }
+  );
 }
 
 // =============================================
 // CERRAR ORDEN
 // =============================================
-async function cerrarOrden(ordenId) {
-  const { data: orden } = await db.from('ordenes').select('*').eq('id', ordenId).single();
-  const { data: abonos } = await db.from('abonos').select('valor').eq('orden_id', ordenId);
-  const { data: gastos } = await db.from('gasto_items').select('valor').eq('orden_id', ordenId);
-
-  const totalAbonado = (abonos || []).reduce((sum, a) => sum + a.valor, 0);
-  const totalGastado = (gastos || []).reduce((sum, g) => sum + g.valor, 0);
-  const cobradoFinal = totalAbonado > 0 ? totalAbonado : orden.cobrado_real || orden.precio_sugerido;
-
-  const ganancia = cobradoFinal - totalGastado;
+async function cerrarOrden() {
+  const { orden, totales } = ordenActual;
+  // Mismo criterio que accionCerrarOrden_ en el servidor.
+  const cobradoFinal = totales.abonado > 0 ? totales.abonado : orden.cobrado_real || orden.precio_sugerido;
+  const ganancia = cobradoFinal - totales.gastado;
   const margen = cobradoFinal > 0 ? (ganancia / cobradoFinal * 100).toFixed(1) : 0;
 
   const confirmado = confirm(
     `¿Cerrar esta orden?\n\n` +
     `💰 Cobrado: ${formatPesos(cobradoFinal)}\n` +
-    `💸 Gastado en materiales: ${formatPesos(totalGastado)}\n` +
+    `💸 Gastado en materiales: ${formatPesos(totales.gastado)}\n` +
     `✅ Ganancia: ${formatPesos(ganancia)}\n` +
     `📊 Margen: ${margen}%\n\n` +
     `Una vez cerrada quedará en el análisis de ganancia.`
   );
-
   if (!confirmado) return;
 
-  await db.from('ordenes').update({
-    estado: 'cerrada',
-    cobrado_real: cobradoFinal,
-    total_abonado: totalAbonado
-  }).eq('id', ordenId);
-
+  const resultado = await guardar('cerrarOrden', { id: ordenActualId }, 'Cerrando orden…');
+  if (!resultado) return;
   alert('✅ Orden cerrada correctamente');
-  cargarDetalle(ordenId);
+  cargarDetalle(ordenActualId);
 }
 
-// Iniciar app
-cargarOrdenes();
+// =============================================
+// INICIAR APP
+// =============================================
+function iniciarApp() {
+  document.getElementById('franja-prueba').hidden = !ES_PRUEBA;
+  if (!URL_API) activarPantalla('pantalla-sin-configurar');
+  else if (!claveActual()) pedirClave();
+  else mostrarPantalla('pantalla-inicio');
+}
+
+iniciarApp();
