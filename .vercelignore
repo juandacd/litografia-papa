@@ -1,0 +1,11 @@
+# Vercel publica SOLO los archivos de la app que estan en la raiz.
+# Todo lo demas (apps-script/, maqueta/, *.md, scripts...) queda fuera.
+/*
+!/*.html
+!/*.js
+!/*.css
+!/*.png
+!/*.webmanifest
+
+# Sobrante que la app no usa
+/logo.js
