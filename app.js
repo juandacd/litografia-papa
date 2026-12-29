@@ -634,7 +634,7 @@ async function borrarOrden() {
   const { orden } = ordenActual;
   const confirmado = await preguntar({
     titulo: '¿Borrar esta orden?',
-    texto: `${orden.numero_orden} · ${orden.cliente}\n${orden.descripcion || ''}`,
+    texto: `${orden.numero_orden} · ${orden.cliente}\n${orden.descripcion || ''}\n\nSi se equivoca, la puede recuperar con el botón Deshacer.`,
     si: 'Sí, borrar',
     no: 'No, dejarla',
     peligro: true
@@ -644,7 +644,19 @@ async function borrarOrden() {
   const resultado = await guardar('eliminarOrden', { id: orden.id }, 'Borrando…');
   if (!resultado) return;
   await irAInicio();
-  avisar(`Se borró la orden de ${orden.cliente}.`);
+  ofrecerDeshacer(orden);
+}
+
+function ofrecerDeshacer(orden) {
+  avisar(`Se borró la orden de ${orden.cliente}.`, {
+    texto: 'Deshacer',
+    hacer: async () => {
+      const resultado = await guardar('restaurarOrden', { id: orden.id }, 'Recuperando…');
+      if (!resultado) { ofrecerDeshacer(orden); return; }
+      if (actual.pantalla === 'inicio') pintarRuta();
+      avisar(`Se recuperó la orden de ${orden.cliente}.`);
+    }
+  }, 12);
 }
 
 // =============================================
