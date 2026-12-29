@@ -574,7 +574,7 @@ function compartirWhatsApp() {
   mensaje += `📋 Orden: ${orden.numero_orden}\n`;
   mensaje += `👤 Cliente: ${orden.cliente}\n`;
   if (orden.descripcion) mensaje += `📦 Pedido: ${orden.descripcion}\n`;
-  if (orden.fecha_entrega) mensaje += `📅 Entrega: ${orden.fecha_entrega}\n`;
+  if (orden.fecha_entrega) mensaje += `📅 Entrega: ${formatFecha(orden.fecha_entrega)}\n`;
   mensaje += `━━━━━━━━━━━━━━━━━━\n`;
   mensaje += `*DETALLE DE COSTOS:*\n`;
   items.forEach(item => {
@@ -845,6 +845,16 @@ function cargarImagenBase64(url) {
   });
 }
 
+/** Quita lo que Windows o Android no aceptan en un nombre de archivo. */
+function nombreArchivoSeguro(texto) {
+  const limpio = String(texto ?? '')
+    .replace(/[\\/:*?"<>|\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Se corta por caracteres completos para no partir un emoji.
+  return Array.from(limpio).slice(0, 60).join('').replace(/[. ]+$/, '');
+}
+
 async function generarPDF() {
   const { orden } = ordenActual;
 
@@ -855,6 +865,14 @@ async function generarPDF() {
   const margenDer = 190;
   const ancho = margenDer - margenIzq;
   let y = 15;
+
+  // El pie de página empieza en y=280: nada del contenido pasa de aquí.
+  const LIMITE_Y = 272;
+  const asegurarEspacio = alto => {
+    if (y + alto <= LIMITE_Y) return;
+    doc.addPage(); // conserva la letra y el tamaño actuales
+    y = 20;
+  };
 
   // Logo centrado a la izquierda con NIT debajo
   const logoX = margenIzq;
@@ -884,7 +902,10 @@ async function generarPDF() {
   y += 6;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text(orden.cliente.toUpperCase(), margenIzq, y);
+  doc.splitTextToSize(orden.cliente.toUpperCase(), ancho).forEach((linea, i) => {
+    if (i > 0) y += 5;
+    doc.text(linea, margenIzq, y);
+  });
   y += 8;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
@@ -915,13 +936,30 @@ async function generarPDF() {
     ...extras.map(e => ({ label: e.nombre?.toUpperCase() || e.label?.toUpperCase(), valor: e.valor }))
   ];
 
+  // Nombre y valor se parten en líneas, cada uno en su columna.
   todosLosCampos.forEach(campo => {
     doc.setFont('helvetica', 'bold');
-    doc.text(`${campo.label}:`, margenIzq, y);
+    const etiqueta = doc.splitTextToSize(`${campo.label}:`, 42);
     doc.setFont('helvetica', 'normal');
-    doc.text(campo.valor, margenIzq + 45, y);
-    y += 7;
+    const valor = doc.splitTextToSize(String(campo.valor), ancho - 45);
+    const lineas = Math.max(etiqueta.length, valor.length);
+
+    for (let i = 0; i < lineas; i++) {
+      asegurarEspacio(0);
+      if (etiqueta[i]) {
+        doc.setFont('helvetica', 'bold');
+        doc.text(etiqueta[i], margenIzq, y);
+      }
+      if (valor[i]) {
+        doc.setFont('helvetica', 'normal');
+        doc.text(valor[i], margenIzq + 45, y);
+      }
+      y += i < lineas - 1 ? 5 : 7;
+    }
   });
+
+  // Cantidad y valores van juntos en la misma página
+  asegurarEspacio(orden.cantidad > 1 ? 14 : 0);
 
   // Cantidad
   if (orden.cantidad && orden.cantidad > 1) {
@@ -956,12 +994,14 @@ async function generarPDF() {
   // Notas
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
+  asegurarEspacio(0);
   doc.text('LOS DISEÑOS ANTERIORES SERAN SUMINISTRADOS POR EL CLIENTE', margenIzq, y);
   y += 8;
 
   // formaPago: nombre antiguo del campo
   const formaPago = campos.pago || campos.formaPago || '50% al contratar y 50% contra entrega.';
   const lineasPago = doc.splitTextToSize(`FORMA DE PAGO: ${formaPago}`, ancho);
+  asegurarEspacio((lineasPago.length - 1) * 4);
   doc.text(lineasPago, margenIzq, y);
   y += (lineasPago.length - 1) * 4;
   y += 10;
@@ -969,10 +1009,12 @@ async function generarPDF() {
   doc.setFont('helvetica', 'normal');
   const notaRst = '"Digital Center se encuentra inscrita en el Régimen Simple de Tributación (RST), por lo tanto, los valores aquí relacionados no causan IVA"';
   const lineasNota = doc.splitTextToSize(notaRst, ancho);
+  asegurarEspacio((lineasNota.length - 1) * 5);
   doc.text(lineasNota, margenIzq, y);
   y += lineasNota.length * 5 + 15;
 
-  // Firma
+  // Firma (completa en una sola página)
+  asegurarEspacio(17);
   doc.setFont('helvetica', 'bold');
   doc.text('Cordialmente,', margenIzq, y);
   y += 12;
@@ -981,14 +1023,19 @@ async function generarPDF() {
   doc.setFont('helvetica', 'normal');
   doc.text('Gerente', margenIzq, y);
 
-  // Pie de página
-  doc.setFontSize(8);
-  doc.setDrawColor(200, 200, 200);
-  doc.line(margenIzq, 280, margenDer, 280);
-  doc.text('dc.digitalcenter / TEL. 319 392 0654 / MEDELLIN- COLOMBIA / E-MAIL.: dc.digitalcenter7@gmail.com', margenIzq, 285);
+  // Pie de página, en todas las hojas
+  const paginas = doc.getNumberOfPages();
+  for (let pagina = 1; pagina <= paginas; pagina++) {
+    doc.setPage(pagina);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setDrawColor(200, 200, 200);
+    doc.line(margenIzq, 280, margenDer, 280);
+    doc.text('dc.digitalcenter / TEL. 319 392 0654 / MEDELLIN- COLOMBIA / E-MAIL.: dc.digitalcenter7@gmail.com', margenIzq, 285);
+  }
 
   // Descargar
-  doc.save(`Cotizacion_${orden.numero_orden}_${orden.cliente}.pdf`);
+  doc.save(`Cotizacion_${orden.numero_orden}_${nombreArchivoSeguro(orden.cliente)}.pdf`);
 }
 
 // =============================================
