@@ -390,6 +390,7 @@ function pintarDetalle() {
       <button class="btn whatsapp" onclick="compartirWhatsApp()">📱 WhatsApp</button>
       <button class="btn claro" onclick="generarPDF()">📄 Ver PDF</button>
     </div>
+    <button class="btn claro" onclick="hacerOtraIgual()">📋 Hacer otra igual</button>
 
     ${seccion('compras', 'Compras de materiales',
       totales.gastado > 0 ? `Ha comprado ${formatPesos(totales.gastado)}` : 'Todavía no hay compras', htmlEstadoCompras())}

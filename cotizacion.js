@@ -64,7 +64,8 @@ function cotizacionVacia() {
     margen: String(PORCENTAJES_DEFECTO.margen),
     aplicaRete: false,
     retefuente: String(PORCENTAJES_DEFECTO.retefuente),
-    verMas: false
+    verMas: false,
+    copiadaDe: '' // número de la orden, si viene de "Hacer otra igual"
   };
 }
 
@@ -73,6 +74,42 @@ function abrirCotizacion(inicial = cotizacionVacia(), secciones = ['pedido']) {
   cotizacionTocada = false;
   seccionesCotizacion = new Set(secciones);
   navegar('nueva');
+}
+
+/** Copia la orden abierta, menos la fecha y los pagos. No guarda nada todavía. */
+function hacerOtraIgual() {
+  const { orden, items } = ordenActual;
+  const c = cotizacionVacia();
+  const viejos = orden.campos_pdf || {};
+  const texto = valor => String(valor ?? '');
+  const porcentaje = (valor, defecto) => String(valor ?? defecto).replace('.', ',');
+
+  c.copiadaDe = orden.numero_orden;
+  c.cliente = texto(orden.cliente);
+  c.descripcion = texto(orden.descripcion);
+  c.cantidad = orden.cantidad > 1 ? formatMiles(orden.cantidad) : '';
+
+  const usados = new Set();
+  c.items = items.map(({ componente, valor }) => {
+    // Un nombre propio o repetido se copia como "Otro costo".
+    const libre = !COMPONENTES.includes(componente) || usados.has(componente);
+    usados.add(componente);
+    return { componente, valor: Math.round(valor), libre };
+  });
+
+  Object.keys(c.pdf).forEach(campo => { c.pdf[campo] = texto(viejos[campo]); });
+  c.pdf.pago = texto(viejos.pago || viejos.formaPago || PAGO_DEFECTO); // formaPago: nombre antiguo
+  const trabajoAutomatico = c.descripcion.slice(0, 300);
+  c.pdf.trabajo = c.pdf.trabajo || trabajoAutomatico;
+  c.trabajoEditado = c.pdf.trabajo !== trabajoAutomatico;
+  c.extras = (viejos.extras || []).map(x => ({ nombre: texto(x.nombre || x.label), valor: texto(x.valor) }));
+
+  c.indirectos = porcentaje(orden.porcentaje_indirectos, PORCENTAJES_DEFECTO.indirectos);
+  c.margen = porcentaje(orden.porcentaje_margen, PORCENTAJES_DEFECTO.margen);
+  c.aplicaRete = Boolean(orden.aplica_retefuente);
+  c.retefuente = porcentaje(orden.porcentaje_retefuente, PORCENTAJES_DEFECTO.retefuente);
+
+  abrirCotizacion(c, ['pedido', 'costos']);
 }
 
 function olvidarCotizacion() {
@@ -118,7 +155,10 @@ function pintarCotizacion() {
   const seccion = (clave, titulo, contenido) =>
     htmlSeccion(clave, titulo, '', contenido, seccionesCotizacion.has(clave));
 
+  document.getElementById('cotizacion-titulo').textContent = c.copiadaDe ? 'Otra igual' : 'Nueva cotización';
   contenedor.innerHTML = `
+    ${c.copiadaDe ? `<div class="alerta naranja">📋 Copiada de ${escapeHtml(c.copiadaDe)}
+      <p>Revise la cantidad, los costos y la fecha.</p></div>` : ''}
     ${seccion('pedido', '1. El pedido', `
       ${htmlCampo('cot-cliente', 'Cliente', c.cliente, 'data-campo="cliente" maxlength="200" placeholder="Nombre del cliente" list="clientes" autocomplete="off"')}
       <datalist id="clientes">${clientesConocidos.map(x => `<option value="${escapeHtml(x)}"></option>`).join('')}</datalist>
@@ -154,7 +194,7 @@ function pintarCotizacion() {
         </div>`).join('')}
       <button class="btn claro" data-hacer="otroDato">+ Agregar otro dato</button>
     `)}
-    ${seccion('porcentajes', '4. Porcentajes', `
+    ${seccion('porcentajes', '4. Ganancia', `
       ${htmlCampo('cot-indirectos', 'Costos indirectos (%)', c.indirectos, `data-campo="indirectos" inputmode="decimal" autocomplete="off" placeholder="${PORCENTAJES_DEFECTO.indirectos}"`)}
       ${htmlCampo('cot-margen', 'Margen de ganancia (%)', c.margen, `data-campo="margen" inputmode="decimal" autocomplete="off" placeholder="${PORCENTAJES_DEFECTO.margen}"`)}
       <label class="marcar"><input type="checkbox" id="cot-aplica-rete" ${c.aplicaRete ? 'checked' : ''} /> Aplicar retefuente</label>
