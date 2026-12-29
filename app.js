@@ -723,6 +723,13 @@ function pintarDashboard() {
     return fecha.getMonth() === ahora.getMonth() && fecha.getFullYear() === ahora.getFullYear();
   });
 
+  // Trabajos aprobados o ya empezados que no se han terminado de pagar.
+  const deudas = ordenes
+    .filter(o => o.estado !== 'cerrada' && (o.estado === 'en-proceso' || o.estado_aprobacion === 'aprobada'))
+    .map(o => ({ orden: o, falta: (o.precio_sugerido || 0) - (o.total_abonado || 0) }))
+    .filter(d => d.falta > 0)
+    .sort((a, b) => b.falta - a.falta);
+
   let alertasHTML = '';
   if (vencidas.length > 0) {
     alertasHTML += `<div class="alerta roja">🚨 Órdenes vencidas (${vencidas.length})
@@ -742,6 +749,17 @@ function pintarDashboard() {
       <p class="suave">Cobrado este mes</p>
       <p class="cifra positiva">${formatPesos(sumar(ordenesMes, 'cobrado_real'))}</p>
       <p style="margin-top:6px">Cotizado este mes: <b>${formatPesos(sumar(ordenesMes, 'precio_sugerido'))}</b></p>
+    </div>
+
+    <div class="tarjeta">
+      <p class="suave">Le deben</p>
+      <p class="cifra">${formatPesos(sumar(deudas, 'falta'))}</p>
+      ${deudas.length ? '' : '<p>Nadie le debe en este momento.</p>'}
+      ${deudas.map(({ orden, falta }) => `
+        <button class="linea" onclick="navegar('detalle', ${Number(orden.id)})">
+          <span>${escapeHtml(orden.cliente)}${orden.descripcion ? `<br><small class="chico suave">${escapeHtml(orden.descripcion)}</small>` : ''}</span>
+          <span><b>${formatPesos(falta)}</b> ›</span>
+        </button>`).join('')}
     </div>
 
     <div class="tarjeta">
